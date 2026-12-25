@@ -2341,4 +2341,520 @@ object VideoCropProcessor {
         } else {
             !isSoftwareOnlyCompat(info)
         }
+
+    /**
+     * Encodes caller-rendered full-canvas frames (preserving exact canvas dimensions, aspect ratio,
+     * backgrounds, layers, masks, keyframes, and effects) using this engine's exact hardware/software
+     * encoder selection, EGL14 presentation-time pipeline, MediaMuxer, parallel audio passthrough,
+     * and MediaStore saver.
+     */
+    suspend fun exportRenderedCanvasVideo(
+        context: Context,
+        outputWidth: Int,
+        outputHeight: Int,
+        fps: Int,
+        durationUs: Long,
+        targetBitrateBps: Int,
+        preferredMime: String? = MediaFormat.MIMETYPE_VIDEO_AVC,
+        colorStandard: Int? = null,
+        colorRange: Int? = null,
+        colorTransfer: Int? = null,
+        audioSourceUri: android.net.Uri? = null,
+        audioStartMs: Long = 0L,
+        audioEndMs: Long = 0L,
+        audioVolume: Float = 1f,
+        renderFrame: (android.graphics.Canvas, Long) -> Unit,
+        onProgress: (Float, String) -> Unit
+    ): CropExportState = withContext(Dispatchers.IO) {
+        val safeW = (outputWidth.coerceAtLeast(64) and 1.inv())
+        val safeH = (outputHeight.coerceAtLeast(64) and 1.inv())
+        val safeFps = fps.coerceIn(1, 120)
+        val safeDurationUs = durationUs.coerceAtLeast(100_000L)
+        val totalFrames = ((safeDurationUs.toDouble() / 1_000_000.0) * safeFps).roundToInt().coerceAtLeast(1)
+        val frameDurationUs = (1_000_000L / safeFps).coerceAtLeast(1L)
+
+        var outFile: File? = null
+        var audioPfd: ParcelFileDescriptor? = null
+        var audioExtractor: MediaExtractor? = null
+        var audioFormat: MediaFormat? = null
+        var encoder: MediaCodec? = null
+        var encoderInputSurface: Surface? = null
+        var muxer: MediaMuxer? = null
+        var encoderCallbackThread: HandlerThread? = null
+        var eglBitmapSurface: EglBitmapSurface? = null
+        var frameBitmap: Bitmap? = null
+        var muxerStarted = false
+
+        val originalPriority = runCatching { Process.getThreadPriority(Process.myTid()) }.getOrNull()
+
+        try {
+            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }
+            onProgress(0.02f, "Preparing canvas encoder…")
+
+            val targetContainer = VideoContainerFormat.MP4
+            val encoderCandidates = resolveVideoEncoderCandidates(
+                requestedContainer = targetContainer,
+                preferredMime = preferredMime,
+                requestedWidth = safeW,
+                requestedHeight = safeH,
+                maxSourceWidth = safeW,
+                maxSourceHeight = safeH,
+                frameRate = safeFps,
+                requestedBitrateBps = targetBitrateBps.coerceAtLeast(MIN_SAFE_ENCODER_BITRATE_BPS)
+            )
+            if (encoderCandidates.isEmpty()) {
+                return@withContext CropExportState.Error(
+                    "No compatible video encoder found for ${safeW} × ${safeH}."
+                )
+            }
+
+            if (audioSourceUri != null && audioVolume > 0.01f) {
+                runCatching {
+                    val ext = MediaExtractor()
+                    val pfd = openExtractorDataSource(context, audioSourceUri, ext)
+                    val trackIdx = (0 until ext.trackCount).firstOrNull { idx ->
+                        val fmt = ext.getTrackFormat(idx)
+                        val mime = fmt.getString(MediaFormat.KEY_MIME)
+                        mime?.startsWith("audio/") == true &&
+                            isAudioCompatibleWithContainer(mime, targetContainer)
+                    }
+                    if (trackIdx != null) {
+                        ext.selectTrack(trackIdx)
+                        audioFormat = ext.getTrackFormat(trackIdx)
+                        audioExtractor = ext
+                        audioPfd = pfd
+                    } else {
+                        runCatching { ext.release() }
+                        runCatching { pfd?.close() }
+                    }
+                }.onFailure {
+                    runCatching { audioExtractor?.release() }
+                    runCatching { audioPfd?.close() }
+                    audioExtractor = null
+                    audioPfd = null
+                    audioFormat = null
+                }
+            }
+
+            val pipelineLock = ReentrantLock()
+            val muxerReadyCondition = pipelineLock.newCondition()
+            val muxerReady = AtomicBoolean(false)
+            val encoderFinished = AtomicBoolean(false)
+            val stopRequested = AtomicBoolean(false)
+            val fatalError = AtomicReference<Throwable?>(null)
+            val muxerLock = Any()
+            var muxerVideoTrack = -1
+            var muxerAudioTrack = -1
+            var writtenVideoSamples = 0
+            val lastVideoPtsUs = AtomicLong(-1L)
+
+            encoderCallbackThread = HandlerThread("FrameScopeCanvasEncCb", Process.THREAD_PRIORITY_DISPLAY).apply { start() }
+            val callbackHandler = Handler(encoderCallbackThread.looper)
+            val encoderCallback = object : MediaCodec.Callback() {
+                override fun onInputBufferAvailable(codec: MediaCodec, index: Int) = Unit
+
+                override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) {
+                    try {
+                        val activeMuxer = muxer ?: error("Muxer not initialized before format change.")
+                        synchronized(muxerLock) {
+                            if (!muxerStarted) {
+                                muxerVideoTrack = activeMuxer.addTrack(format)
+                                audioFormat?.let { aFmt ->
+                                    muxerAudioTrack = runCatching { activeMuxer.addTrack(aFmt) }.getOrDefault(-1)
+                                }
+                                activeMuxer.start()
+                                muxerStarted = true
+                                muxerReady.set(true)
+                                pipelineLock.withLock { muxerReadyCondition.signalAll() }
+                            }
+                        }
+                    } catch (t: Throwable) {
+                        fatalError.compareAndSet(null, t)
+                        stopRequested.set(true)
+                        pipelineLock.withLock { muxerReadyCondition.signalAll() }
+                    }
+                }
+
+                override fun onOutputBufferAvailable(
+                    codec: MediaCodec,
+                    index: Int,
+                    info: MediaCodec.BufferInfo
+                ) {
+                    try {
+                        if (stopRequested.get()) {
+                            runCatching { codec.releaseOutputBuffer(index, false) }
+                            return
+                        }
+                        val buf = codec.getOutputBuffer(index)
+                        val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                        val isEos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                        if (!isConfig && buf != null && info.size > 0 && muxerReady.get() && muxerVideoTrack >= 0) {
+                            val activeMuxer = muxer
+                            if (activeMuxer != null) {
+                                var pts = info.presentationTimeUs.coerceAtLeast(0L)
+                                val prev = lastVideoPtsUs.get()
+                                if (prev >= 0L && pts <= prev) pts = prev + 1L
+                                lastVideoPtsUs.set(pts)
+                                info.presentationTimeUs = pts
+                                buf.position(info.offset)
+                                buf.limit(info.offset + info.size)
+                                synchronized(muxerLock) {
+                                    if (muxerStarted) {
+                                        activeMuxer.writeSampleData(muxerVideoTrack, buf, info)
+                                        writtenVideoSamples++
+                                    }
+                                }
+                            }
+                        }
+                        codec.releaseOutputBuffer(index, false)
+                        if (isEos) {
+                            encoderFinished.set(true)
+                            pipelineLock.withLock { muxerReadyCondition.signalAll() }
+                        }
+                    } catch (t: Throwable) {
+                        fatalError.compareAndSet(null, t)
+                        stopRequested.set(true)
+                        encoderFinished.set(true)
+                        runCatching { codec.releaseOutputBuffer(index, false) }
+                        pipelineLock.withLock { muxerReadyCondition.signalAll() }
+                    }
+                }
+
+                override fun onError(codec: MediaCodec, e: MediaCodec.CodecException) {
+                    fatalError.compareAndSet(null, e)
+                    stopRequested.set(true)
+                    encoderFinished.set(true)
+                    pipelineLock.withLock { muxerReadyCondition.signalAll() }
+                }
+            }
+
+            var activeEncoder: MediaCodec? = null
+            var activeInputSurface: Surface? = null
+            var activeSpec: SelectedVideoEncoder? = null
+            var activeContainer: VideoContainerFormat? = null
+            for ((candidateContainer, candidateSpec) in encoderCandidates) {
+                var probeEncoder: MediaCodec? = null
+                var probeSurface: Surface? = null
+                val configured = runCatching {
+                    probeEncoder = if (candidateSpec.codecName != null) {
+                        MediaCodec.createByCodecName(candidateSpec.codecName)
+                    } else {
+                        MediaCodec.createEncoderByType(candidateSpec.mimeType)
+                    }
+                    configureVideoEncoderWithFallback(
+                        encoder = probeEncoder!!,
+                        spec = candidateSpec,
+                        iFrameIntervalSec = UNIFORM_KEY_FRAME_INTERVAL_SEC,
+                        colorStandard = colorStandard,
+                        colorRange = colorRange,
+                        colorTransfer = colorTransfer,
+                        callback = encoderCallback,
+                        callbackHandler = callbackHandler
+                    )
+                    probeSurface = probeEncoder!!.createInputSurface()
+                    probeEncoder!!.start()
+                }
+                if (configured.isSuccess && probeEncoder != null && probeSurface != null) {
+                    activeEncoder = probeEncoder
+                    activeInputSurface = probeSurface
+                    activeSpec = candidateSpec
+                    activeContainer = candidateContainer
+                    break
+                } else {
+                    runCatching { probeSurface?.release() }
+                    runCatching { probeEncoder?.stop() }
+                    runCatching { probeEncoder?.release() }
+                }
+            }
+
+            encoder = activeEncoder
+            encoderInputSurface = activeInputSurface
+            val finalContainer = activeContainer
+            val finalSpec = activeSpec
+            if (encoder == null || encoderInputSurface == null || finalContainer == null || finalSpec == null) {
+                return@withContext CropExportState.Error(
+                    "All hardware and software video encoders rejected the canvas format (${safeW} × ${safeH})."
+                )
+            }
+
+            outFile = CropExportsRepository(context).createVideoExportFile(finalContainer.extension)
+            muxer = MediaMuxer(outFile.absolutePath, finalContainer.muxerOutputFormat)
+
+            eglBitmapSurface = EglBitmapSurface(encoderInputSurface, finalSpec.width, finalSpec.height)
+            eglBitmapSurface.makeCurrent()
+
+            val activeAudioExtractor = audioExtractor
+            val audioThread = if (activeAudioExtractor != null) {
+                Thread({
+                    try {
+                        pipelineLock.withLock {
+                            while (!muxerReady.get() && !stopRequested.get() && !encoderFinished.get()) {
+                                muxerReadyCondition.await(CONDITION_WAIT_MS, TimeUnit.MILLISECONDS)
+                            }
+                        }
+                        if (stopRequested.get() || !muxerReady.get() || muxerAudioTrack < 0) return@Thread
+                        val startUs = audioStartMs.coerceAtLeast(0L) * 1_000L
+                        val endUs = if (audioEndMs > audioStartMs) audioEndMs * 1_000L else safeDurationUs
+                        activeAudioExtractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                        val maxSize = audioFormat?.takeIf { it.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE) }
+                            ?.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)?.coerceAtLeast(65_536) ?: 262_144
+                        val buf = ByteBuffer.allocateDirect(maxSize)
+                        val info = MediaCodec.BufferInfo()
+                        var lastAudioPtsUs = -1L
+                        while (!stopRequested.get()) {
+                            buf.clear()
+                            val n = activeAudioExtractor.readSampleData(buf, 0)
+                            if (n < 0) break
+                            val srcPts = activeAudioExtractor.sampleTime
+                            if (srcPts > endUs) break
+                            if (srcPts >= startUs && n > 0) {
+                                var relPts = (srcPts - startUs).coerceAtLeast(0L)
+                                if (lastAudioPtsUs >= 0L && relPts <= lastAudioPtsUs) relPts = lastAudioPtsUs + 1L
+                                lastAudioPtsUs = relPts
+                                val flags = if ((activeAudioExtractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                                    MediaCodec.BUFFER_FLAG_KEY_FRAME
+                                } else 0
+                                info.set(0, n, relPts, flags)
+                                buf.position(0)
+                                buf.limit(n)
+                                synchronized(muxerLock) {
+                                    if (muxerStarted && muxerAudioTrack >= 0) {
+                                        muxer?.writeSampleData(muxerAudioTrack, buf, info)
+                                    }
+                                }
+                            }
+                            if (!activeAudioExtractor.advance()) break
+                        }
+                    } catch (_: Throwable) {
+                        // Do not abort video export on non-fatal audio track copy error.
+                    }
+                }, "FrameScopeCanvasAudio").apply { start() }
+            } else null
+
+            val canvasBitmap = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
+            frameBitmap = canvasBitmap
+            val canvas = android.graphics.Canvas(canvasBitmap)
+            var lastProgressEmit = 0L
+
+            for (frameIdx in 0 until totalFrames) {
+                if (!coroutineContext.isActive || stopRequested.get()) {
+                    stopRequested.set(true)
+                    break
+                }
+                fatalError.get()?.let { throw it }
+
+                val ptsUs = frameIdx * frameDurationUs
+                canvas.drawColor(android.graphics.Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
+                renderFrame(canvas, ptsUs)
+                eglBitmapSurface.drawBitmap(canvasBitmap, ptsUs)
+
+                val now = System.currentTimeMillis()
+                if (now - lastProgressEmit >= PROGRESS_UPDATE_INTERVAL_MS || frameIdx == totalFrames - 1) {
+                    val p = 0.04f + ((frameIdx + 1).toFloat() / totalFrames.toFloat()) * 0.88f
+                    onProgress(
+                        p.coerceIn(0.04f, 0.92f),
+                        "Rendering ${safeW} × ${safeH} · Frame ${frameIdx + 1}/$totalFrames"
+                    )
+                    lastProgressEmit = now
+                }
+            }
+
+            if (!stopRequested.get() && coroutineContext.isActive) {
+                runCatching { encoder.signalEndOfInputStream() }
+                val eosDeadline = System.currentTimeMillis() + 15_000L
+                pipelineLock.withLock {
+                    while (!encoderFinished.get() && !stopRequested.get() && System.currentTimeMillis() < eosDeadline) {
+                        muxerReadyCondition.await(CONDITION_WAIT_MS, TimeUnit.MILLISECONDS)
+                    }
+                }
+            }
+
+            stopRequested.set(true)
+            pipelineLock.withLock { muxerReadyCondition.signalAll() }
+            audioThread?.join(5_000L)
+
+            fatalError.get()?.let { throw it }
+            if (!coroutineContext.isActive) {
+                return@withContext CropExportState.Error("Export cancelled.")
+            }
+            if (writtenVideoSamples <= 0) {
+                return@withContext CropExportState.Error("Video encoder produced no frames.")
+            }
+
+            synchronized(muxerLock) {
+                if (muxerStarted) {
+                    runCatching { muxer?.stop() }
+                    muxerStarted = false
+                }
+                runCatching { muxer?.release() }
+                muxer = null
+            }
+
+            onProgress(0.95f, "Saving to Gallery…")
+            val galleryUri = exportVideoToMediaStore(context, outFile, finalContainer.mimeType)
+            onProgress(1f, "Saved to Gallery!")
+
+            CropExportState.Success(
+                outputPath = outFile.absolutePath,
+                fileName = outFile.name,
+                savedToGallery = galleryUri != null,
+                mediaType = CropMediaType.VIDEO,
+                galleryUriString = galleryUri
+            )
+        } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.CancellationException) throw t
+            runCatching { outFile?.delete() }
+            CropExportState.Error(t.message ?: "Export failed.")
+        } finally {
+            originalPriority?.let { runCatching { Process.setThreadPriority(it) } }
+            runCatching { frameBitmap?.takeIf { !it.isRecycled }?.recycle() }
+            runCatching { eglBitmapSurface?.release() }
+            runCatching { encoderInputSurface?.release() }
+            runCatching { encoder?.stop() }
+            runCatching { encoder?.release() }
+            runCatching { encoderCallbackThread?.quitSafely() }
+            runCatching { audioExtractor?.release() }
+            runCatching { audioPfd?.close() }
+            if (muxerStarted) runCatching { muxer?.stop() }
+            runCatching { muxer?.release() }
+        }
+    }
+
+    private class EglBitmapSurface(
+        encoderSurface: Surface,
+        private val width: Int,
+        private val height: Int
+    ) {
+        private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
+        private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
+        private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
+        private var program = 0
+        private var textureId = 0
+        private var textureInitialized = false
+        private var aPosHandle = 0
+        private var aTexHandle = 0
+
+        private val quadVerts: FloatBuffer = ByteBuffer.allocateDirect(8 * 4)
+            .order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
+                put(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f))
+                position(0)
+            }
+        private val texCoords: FloatBuffer = ByteBuffer.allocateDirect(8 * 4)
+            .order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
+                put(floatArrayOf(0f, 1f, 1f, 1f, 0f, 0f, 1f, 0f))
+                position(0)
+            }
+
+        init {
+            eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+            check(eglDisplay != EGL14.EGL_NO_DISPLAY) { "Unable to get EGL14 display." }
+            val version = IntArray(2)
+            check(EGL14.eglInitialize(eglDisplay, version, 0, version, 1)) { "Unable to initialize EGL14." }
+            val attribList = intArrayOf(
+                EGL14.EGL_RED_SIZE, 8,
+                EGL14.EGL_GREEN_SIZE, 8,
+                EGL14.EGL_BLUE_SIZE, 8,
+                EGL14.EGL_ALPHA_SIZE, 8,
+                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                0x3142, 1,
+                EGL14.EGL_NONE
+            )
+            val configs = arrayOfNulls<EGLConfig>(1)
+            val numConfigs = IntArray(1)
+            check(EGL14.eglChooseConfig(eglDisplay, attribList, 0, configs, 0, 1, numConfigs, 0) && numConfigs[0] > 0) {
+                "Unable to choose EGLConfig."
+            }
+            eglContext = EGL14.eglCreateContext(
+                eglDisplay, configs[0], EGL14.EGL_NO_CONTEXT,
+                intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0
+            )
+            check(eglContext != EGL14.EGL_NO_CONTEXT) { "Unable to create EGLContext." }
+            eglSurface = EGL14.eglCreateWindowSurface(
+                eglDisplay, configs[0], encoderSurface,
+                intArrayOf(EGL14.EGL_NONE), 0
+            )
+            check(eglSurface != EGL14.EGL_NO_SURFACE) { "Unable to create EGLSurface." }
+        }
+
+        fun makeCurrent() {
+            check(EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
+                "eglMakeCurrent failed."
+            }
+            GLES20.glViewport(0, 0, width, height)
+            val vShader = compileShader(
+                GLES20.GL_VERTEX_SHADER,
+                "attribute vec4 aPos; attribute vec2 aTex; varying vec2 vTex; void main() { gl_Position = aPos; vTex = aTex; }"
+            )
+            val fShader = compileShader(
+                GLES20.GL_FRAGMENT_SHADER,
+                "precision mediump float; varying vec2 vTex; uniform sampler2D uTex; void main() { gl_FragColor = texture2D(uTex, vTex); }"
+            )
+            program = GLES20.glCreateProgram()
+            GLES20.glAttachShader(program, vShader)
+            GLES20.glAttachShader(program, fShader)
+            GLES20.glLinkProgram(program)
+            GLES20.glDeleteShader(vShader)
+            GLES20.glDeleteShader(fShader)
+            aPosHandle = GLES20.glGetAttribLocation(program, "aPos")
+            aTexHandle = GLES20.glGetAttribLocation(program, "aTex")
+
+            val ids = IntArray(1)
+            GLES20.glGenTextures(1, ids, 0)
+            textureId = ids[0]
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureId)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        }
+
+        fun drawBitmap(bmp: Bitmap, ptsUs: Long) {
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureId)
+            if (!textureInitialized) {
+                GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+                textureInitialized = true
+            } else {
+                GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, bmp)
+            }
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+            GLES20.glUseProgram(program)
+            quadVerts.position(0)
+            GLES20.glVertexAttribPointer(aPosHandle, 2, GLES20.GL_FLOAT, false, 0, quadVerts)
+            GLES20.glEnableVertexAttribArray(aPosHandle)
+            texCoords.position(0)
+            GLES20.glVertexAttribPointer(aTexHandle, 2, GLES20.GL_FLOAT, false, 0, texCoords)
+            GLES20.glEnableVertexAttribArray(aTexHandle)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+
+            EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, ptsUs * 1_000L)
+            EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+        }
+
+        private fun compileShader(type: Int, src: String): Int {
+            val shader = GLES20.glCreateShader(type)
+            GLES20.glShaderSource(shader, src)
+            GLES20.glCompileShader(shader)
+            return shader
+        }
+
+        fun release() {
+            if (textureId != 0) {
+                runCatching { GLES20.glDeleteTextures(1, intArrayOf(textureId), 0) }
+                textureId = 0
+            }
+            if (program != 0) {
+                runCatching { GLES20.glDeleteProgram(program) }
+                program = 0
+            }
+            if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
+                EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+                if (eglSurface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(eglDisplay, eglSurface)
+                if (eglContext != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(eglDisplay, eglContext)
+                EGL14.eglTerminate(eglDisplay)
+            }
+            eglSurface = EGL14.EGL_NO_SURFACE
+            eglContext = EGL14.EGL_NO_CONTEXT
+            eglDisplay = EGL14.EGL_NO_DISPLAY
+        }
+    }
 }
