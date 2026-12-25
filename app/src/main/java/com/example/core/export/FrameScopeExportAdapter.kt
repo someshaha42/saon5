@@ -85,7 +85,10 @@ internal object FrameScopeExportAdapter {
         )
 
         val fps = (videoSpecs?.fps ?: 30).coerceIn(1, 60)
-        val durationUs = effectiveProject.endingPointUs.coerceAtLeast(1_000_000L)
+        val visibleLayersEndUs = effectiveProject.layers
+            .filter { !it.isHidden }
+            .maxOfOrNull { it.endTimeUs }
+        val durationUs = (visibleLayersEndUs ?: effectiveProject.endingPointUs).coerceAtLeast(1_000_000L)
         val targetBitrateBps = resolveTargetBitrateBps(videoSpecs, outW, outH, fps)
 
         val audioLayer = effectiveProject.layers
@@ -114,13 +117,16 @@ internal object FrameScopeExportAdapter {
 
         val exportFingerprint = ExportCacheStore.computeFingerprint(project)
 
+        val safePreviewW = if (previewFrameWidthPx > 1) previewFrameWidthPx else outW
+        val safePreviewH = if (previewFrameHeightPx > 1) previewFrameHeightPx else outH
+
         val renderer = S5CanvasFrameRenderer(
             context = context,
             project = effectiveProject,
             outW = outW,
             outH = outH,
-            previewFrameW = previewFrameWidthPx.coerceAtLeast(1),
-            previewFrameH = previewFrameHeightPx.coerceAtLeast(1),
+            previewFrameW = safePreviewW,
+            previewFrameH = safePreviewH,
             fallbackPreviewBitmap = fallbackPreviewBitmap
         )
 
@@ -145,6 +151,9 @@ internal object FrameScopeExportAdapter {
                 audioVolume = audioVolume,
                 renderFrame = { canvas, ptsUs ->
                     renderer.renderFrameAt(canvas, ptsUs)
+                },
+                renderFrameIfDirty = { canvas, ptsUs ->
+                    renderer.renderFrameIfDirty(canvas, ptsUs)
                 },
                 onProgress = { progress, statusText ->
                     onProgress(

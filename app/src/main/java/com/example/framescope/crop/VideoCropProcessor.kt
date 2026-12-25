@@ -2364,14 +2364,15 @@ object VideoCropProcessor {
         audioEndMs: Long = 0L,
         audioVolume: Float = 1f,
         renderFrame: (android.graphics.Canvas, Long) -> Unit,
+        renderFrameIfDirty: ((android.graphics.Canvas, Long) -> Boolean)? = null,
         onProgress: (Float, String) -> Unit
     ): CropExportState = withContext(Dispatchers.IO) {
         val safeW = (outputWidth.coerceAtLeast(64) and 1.inv())
         val safeH = (outputHeight.coerceAtLeast(64) and 1.inv())
         val safeFps = fps.coerceIn(1, 120)
         val safeDurationUs = durationUs.coerceAtLeast(100_000L)
-        val totalFrames = ((safeDurationUs.toDouble() / 1_000_000.0) * safeFps).roundToInt().coerceAtLeast(1)
         val frameDurationUs = (1_000_000L / safeFps).coerceAtLeast(1L)
+        val totalFrames = (safeDurationUs / frameDurationUs).toInt().coerceAtLeast(1)
 
         var outFile: File? = null
         var audioPfd: ParcelFileDescriptor? = null
@@ -2644,9 +2645,18 @@ object VideoCropProcessor {
                 fatalError.get()?.let { throw it }
 
                 val ptsUs = frameIdx * frameDurationUs
-                canvas.drawColor(android.graphics.Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
-                renderFrame(canvas, ptsUs)
-                eglBitmapSurface.drawBitmap(canvasBitmap, ptsUs)
+                if (renderFrameIfDirty != null) {
+                    val rendered = renderFrameIfDirty(canvas, ptsUs)
+                    if (frameIdx == 0 || rendered) {
+                        eglBitmapSurface.drawBitmap(canvasBitmap, ptsUs)
+                    } else {
+                        eglBitmapSurface.presentCurrentTexture(ptsUs)
+                    }
+                } else {
+                    canvas.drawColor(android.graphics.Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
+                    renderFrame(canvas, ptsUs)
+                    eglBitmapSurface.drawBitmap(canvasBitmap, ptsUs)
+                }
 
                 val now = System.currentTimeMillis()
                 if (now - lastProgressEmit >= PROGRESS_UPDATE_INTERVAL_MS || frameIdx == totalFrames - 1) {
@@ -2816,6 +2826,11 @@ object VideoCropProcessor {
             } else {
                 GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, bmp)
             }
+            presentCurrentTexture(ptsUs)
+        }
+
+        fun presentCurrentTexture(ptsUs: Long) {
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureId)
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
             GLES20.glUseProgram(program)
             quadVerts.position(0)

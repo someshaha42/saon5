@@ -4,21 +4,24 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BlurMaskFilter
+import android.graphics.Camera
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
+import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.PorterDuff
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
-import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import androidx.core.content.res.ResourcesCompat
 import com.example.R
+import com.example.core.depth.processing.RenderedEffectFrame
 import com.example.core.model.CanvasBackgroundMode
 import com.example.core.model.CanvasExportBackground
 import com.example.core.model.DrawingLayerData
@@ -27,8 +30,10 @@ import com.example.core.model.EditorProject
 import com.example.core.model.EffectPlacement
 import com.example.core.model.FilterSettings
 import com.example.core.model.LayerType
+import com.example.core.model.StrokeCornerStyle
 import com.example.core.model.TextAlignMode
 import com.example.core.model.TextCaseMode
+import com.example.core.model.TransformState
 import com.example.core.platform.AndroidPlatformCompat
 import com.example.core.service.ClipSpeedCurveService
 import com.example.core.service.KeyframeInterpolationService
@@ -37,16 +42,21 @@ import com.example.features.drawing.DrawingCanvasEngine
 import com.example.features.editor.LayerEraserMaskRenderer
 import com.example.features.editor.LayerMaskRenderer
 import com.example.features.panels.findCanvasReferenceLayer
-import com.example.core.depth.processing.RenderedEffectFrame
 import com.example.features.panels.tools.EmbossLayerSourceLoader
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Full-canvas frame renderer feeding S5 Editor's exact canvas size, aspect ratio, background,
- * layers, filters, unified/depth/emboss effects (including outward padding), masks, eraser,
- * shadows, keyframes, speed curves, text, and drawings into FrameScope's VideoCropProcessor.
+ * Full-canvas WYSIWYG frame renderer feeding S5 Editor's exact canvas size, aspect ratio, zoom,
+ * pan, 2D/3D rotation, background, layers, filters, unified/depth/emboss effects (including outward
+ * padding), masks, eraser, shadows, borders, strokes, keyframes, speed curves, text, and drawings
+ * into FrameScope's VideoCropProcessor.
+ *
+ * Uses a per-layer [SequentialVideoFrameDecoder] so video frames are decoded once sequentially
+ * without redundant GOP backward scanning, and skips re-drawing + GPU texture upload when a frame's
+ * visible content signature is unchanged.
  */
 internal class S5CanvasFrameRenderer(
     private val context: Context,
@@ -57,10 +67,20 @@ internal class S5CanvasFrameRenderer(
     private val previewFrameH: Int,
     private val fallbackPreviewBitmap: Bitmap?
 ) {
+    private data class PreparedLayerFrame(
+        val layer: EditorLayer,
+        val remappedUs: Long,
+        val transform: TransformState,
+        val videoFrame: SequentialVideoFrameDecoder.DecodedFrame?
+    )
+
     private val bitmapCache = HashMap<String, Bitmap>()
-    private val videoRetrievers = HashMap<String, MediaMetadataRetriever>()
+    private val videoDecoders = HashMap<String, SequentialVideoFrameDecoder>()
     private val colorFilterCache = HashMap<String, ColorMatrixColorFilter?>()
     private val shadowPaintCache = HashMap<String, Paint>()
+    private val insideShadowPaintCache = HashMap<String, Paint>()
+    private val borderPaintCache = HashMap<String, Paint>()
+    private val strokePaintCache = HashMap<String, Paint>()
     private val effectFrameCache = HashMap<String, Pair<RenderedEffectFrame, Bitmap>>()
     private val effectOwnedBitmaps = mutableListOf<Bitmap>()
     private val textBitmapCache = HashMap<String, Bitmap>()
@@ -69,15 +89,29 @@ internal class S5CanvasFrameRenderer(
     private val fallbackFillPaint = Paint()
     private val reusableBgRect = Rect(0, 0, outW, outH)
     private val reusableDstRect = RectF()
+    private val reusableCamera = Camera()
+    private val reusableMatrix = Matrix()
     private val projectAspectRatio = project.resolvedAspectRatio()
 
-    // Keep uniform scaling from preview coordinates to output canvas so layers never stretch.
-    private val effectivePreviewW = previewFrameW.toFloat().coerceAtLeast(1f)
-    private val effectivePreviewH = previewFrameH.toFloat().coerceAtLeast(1f)
+    // Guarantee uniform scaling from preview coordinates to output canvas so zoom/pan never distorts.
+    private val hasValidPreviewSize = previewFrameW > 1 && previewFrameH > 1
+    private val effectivePreviewW = if (hasValidPreviewSize) previewFrameW.toFloat() else outW.toFloat()
+    private val effectivePreviewH = if (hasValidPreviewSize) previewFrameH.toFloat() else outH.toFloat()
     private val scaleXFromPreview = outW.toFloat() / effectivePreviewW
     private val scaleYFromPreview = outH.toFloat() / effectivePreviewH
-    private val densityScale = min(scaleXFromPreview, scaleYFromPreview).coerceIn(0.25f, 8f)
+    private val uniformScaleFromPreview = if (hasValidPreviewSize) {
+        val ratioDiff = abs((effectivePreviewW / effectivePreviewH) - (outW.toFloat() / outH.toFloat()))
+        if (ratioDiff < 0.05f) {
+            (scaleXFromPreview + scaleYFromPreview) * 0.5f
+        } else {
+            min(scaleXFromPreview, scaleYFromPreview)
+        }
+    } else {
+        1f
+    }
+    private val densityScale = uniformScaleFromPreview.coerceIn(0.25f, 8f)
     private val appDensity = context.resources.displayMetrics.density.coerceAtLeast(1f)
+    private val pxUnit = 0.45f * appDensity * densityScale
 
     private val orderedVisualLayers: List<EditorLayer> = project.layers
         .filter { !it.isHidden && it.type != LayerType.AUDIO }
@@ -86,6 +120,9 @@ internal class S5CanvasFrameRenderer(
     private val hasBrushEraseByLayer = HashMap<String, Boolean>(orderedVisualLayers.size)
     private var cachedBlurBitmap: Bitmap? = null
 
+    private var hasRenderedFrame = false
+    private var lastFrameSignature: String? = null
+
     /**
      * Must be called before encoding so every active unified, depth, or emboss effect is rendered
      * (even if the user reopened the project or the effect wasn't cached yet in memory).
@@ -93,7 +130,10 @@ internal class S5CanvasFrameRenderer(
     suspend fun prepareEffects() {
         val refLayer = findCanvasReferenceLayer(project.layers)
         val refBitmap = refLayer?.let { loadStaticLayerBitmap(it) }
-            ?: refLayer?.mediaUri?.takeIf { refLayer.type == LayerType.VIDEO }?.let { decodeVideoFrame(it, 0L) }
+            ?: refLayer?.takeIf { it.type == LayerType.VIDEO && !it.mediaUri.isNullOrBlank() }?.let { layer ->
+                // Reuse the layer's sequential decoder so frame 0 is never decoded twice.
+                getOrCreateVideoDecoder(layer)?.getFrameAt(0L)?.bitmap
+            }
         val bg = project.canvasBackground
         if (bg.mode == CanvasBackgroundMode.BLUR && refBitmap != null && !refBitmap.isRecycled) {
             cachedBlurBitmap = createBlurredBackground(refBitmap, outW, outH, bg.blurIntensity)
@@ -105,15 +145,56 @@ internal class S5CanvasFrameRenderer(
             hasBrushEraseByLayer[layer.id] = LayerEraserMaskRenderer.hasBrushStrokes(layer.eraserMask, null)
 
             val sh = layer.shadowEffects.shadow
-            if (sh.enabled && sh.alpha > 0.005f && sh.placement != EffectPlacement.INSIDE) {
-                shadowPaintCache[layer.id] = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    val base = sh.colorArgb.toInt()
-                    val a = (sh.alpha.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
-                    color = Color.argb(a, Color.red(base), Color.green(base), Color.blue(base))
-                    style = Paint.Style.FILL
-                    val blurPx = sh.size * 0.55f * appDensity * densityScale
-                    if (blurPx > 0.5f) {
-                        maskFilter = BlurMaskFilter(blurPx, BlurMaskFilter.Blur.NORMAL)
+            if (sh.enabled && sh.alpha > 0.005f) {
+                val base = sh.colorArgb.toInt()
+                val a = (sh.alpha.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
+                val resolvedColor = Color.argb(a, Color.red(base), Color.green(base), Color.blue(base))
+                if (sh.placement != EffectPlacement.INSIDE) {
+                    shadowPaintCache[layer.id] = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = resolvedColor
+                        style = Paint.Style.FILL
+                        val blurPx = (sh.size * 0.55f * appDensity * densityScale).coerceAtLeast(0f)
+                        if (blurPx > 0.5f) {
+                            runCatching { maskFilter = BlurMaskFilter(blurPx, BlurMaskFilter.Blur.NORMAL) }
+                        }
+                    }
+                } else {
+                    insideShadowPaintCache[layer.id] = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = resolvedColor
+                        style = Paint.Style.STROKE
+                        strokeWidth = (sh.size * 0.35f * appDensity * densityScale).coerceAtLeast(4f)
+                        val blurPx = (sh.size * 0.3f * appDensity * densityScale).coerceAtLeast(0f)
+                        if (blurPx > 0.5f) {
+                            runCatching { maskFilter = BlurMaskFilter(blurPx, BlurMaskFilter.Blur.NORMAL) }
+                        }
+                    }
+                }
+            }
+
+            val bd = layer.shadowEffects.border
+            if (bd.enabled && bd.size > 0.05f) {
+                borderPaintCache[layer.id] = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = bd.colorArgb.toInt()
+                    style = Paint.Style.STROKE
+                    strokeWidth = bd.size * pxUnit
+                    strokeJoin = Paint.Join.MITER
+                }
+            }
+
+            val st = layer.shadowEffects.stroke
+            if (st.enabled && st.size > 0.05f) {
+                strokePaintCache[layer.id] = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = st.colorArgb.toInt()
+                    style = Paint.Style.STROKE
+                    strokeWidth = st.size * pxUnit
+                    strokeJoin = when (st.cornerStyle) {
+                        StrokeCornerStyle.MITER -> Paint.Join.MITER
+                        StrokeCornerStyle.ROUND -> Paint.Join.ROUND
+                        StrokeCornerStyle.BEVEL -> Paint.Join.BEVEL
+                    }
+                    strokeCap = when (st.cornerStyle) {
+                        StrokeCornerStyle.ROUND -> Paint.Cap.ROUND
+                        else -> Paint.Cap.SQUARE
                     }
                 }
             }
@@ -161,7 +242,93 @@ internal class S5CanvasFrameRenderer(
         }
     }
 
+    /**
+     * Renders the frame ONLY if visible layers, transforms, or decoded video frames changed
+     * compared to the previous output frame. Returns true when [canvas] was updated.
+     */
+    fun renderFrameIfDirty(canvas: Canvas, timeUs: Long): Boolean {
+        val prepared = prepareVisibleLayers(timeUs)
+        val signature = buildFrameSignature(prepared)
+        if (hasRenderedFrame && signature == lastFrameSignature) {
+            return false
+        }
+        canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+        renderPreparedFrame(canvas, prepared)
+        hasRenderedFrame = true
+        lastFrameSignature = signature
+        return true
+    }
+
     fun renderFrameAt(canvas: Canvas, timeUs: Long) {
+        val prepared = prepareVisibleLayers(timeUs)
+        renderPreparedFrame(canvas, prepared)
+        hasRenderedFrame = true
+        lastFrameSignature = buildFrameSignature(prepared)
+    }
+
+    private fun prepareVisibleLayers(timeUs: Long): List<PreparedLayerFrame> {
+        val result = ArrayList<PreparedLayerFrame>(orderedVisualLayers.size)
+        for (i in orderedVisualLayers.indices) {
+            val layer = orderedVisualLayers[i]
+            if (timeUs !in layer.startTimeUs..layer.endTimeUs) continue
+
+            val layerDurUs = layer.durationUs.coerceAtLeast(50_000L)
+            val remappedUs = ClipSpeedCurveService.remapLayerTimestampUs(
+                startTimeUs = layer.startTimeUs,
+                timelineTimeUs = timeUs,
+                speedMode = layer.speedMode,
+                speedCurve = layer.speedCurve,
+                effectiveOutputDurationUs = layerDurUs,
+                trackSpanDurationUs = layerDurUs
+            )
+            val transform = SelectionService.sanitizeTransform(
+                KeyframeInterpolationService.evaluateTrackAt(
+                    track = project.keyframeTracks[layer.id],
+                    timestampUs = remappedUs,
+                    fallbackTransform = layer.baseTransform
+                )
+            )
+            val hasCachedEffect = effectFrameCache.containsKey(layer.id)
+            val videoFrame = if (layer.type == LayerType.VIDEO && !hasCachedEffect && !layer.mediaUri.isNullOrBlank()) {
+                val localUs = (remappedUs - layer.startTimeUs).coerceAtLeast(0L)
+                getOrCreateVideoDecoder(layer)?.getFrameAt(localUs)
+            } else {
+                null
+            }
+            result.add(PreparedLayerFrame(layer, remappedUs, transform, videoFrame))
+        }
+        return result
+    }
+
+    private fun buildFrameSignature(prepared: List<PreparedLayerFrame>): String {
+        if (prepared.isEmpty()) return "EMPTY"
+        val sb = StringBuilder(prepared.size * 64)
+        for (i in prepared.indices) {
+            val item = prepared[i]
+            val t = item.transform
+            sb.append(item.layer.id).append(':')
+                .append(item.videoFrame?.token ?: -1L).append(':')
+                .append((t.positionX * 10f).roundToInt()).append(',')
+                .append((t.positionY * 10f).roundToInt()).append(',')
+                .append((t.positionZ * 10f).roundToInt()).append(',')
+                .append((t.scaleX * 1000f).roundToInt()).append(',')
+                .append((t.scaleY * 1000f).roundToInt()).append(',')
+                .append((t.rotationDeg * 100f).roundToInt()).append(',')
+                .append((t.rotationXDeg * 100f).roundToInt()).append(',')
+                .append((t.rotationYDeg * 100f).roundToInt()).append(',')
+                .append((t.opacity * 1000f).roundToInt()).append(',')
+                .append(if (t.flipX) '1' else '0')
+                .append(if (t.flipY) '1' else '0')
+                .append(';')
+        }
+        return sb.toString()
+    }
+
+    private fun renderPreparedFrame(canvas: Canvas, prepared: List<PreparedLayerFrame>) {
+        // Strictly clip to the exact visible canvas viewport [0, 0, outW, outH]
+        canvas.save()
+        canvas.clipRect(0f, 0f, outW.toFloat(), outH.toFloat())
+
         // 1. Exact Canvas Background matching Export tab (Color / Black / Blur / Image)
         val bg = project.canvasBackground
         when (bg.resolveForExport("MP4")) {
@@ -186,48 +353,42 @@ internal class S5CanvasFrameRenderer(
         }
 
         // 2. Visible layers in ascending track order
-        var drewAnyLayer = false
-        for (i in orderedVisualLayers.indices) {
-            val layer = orderedVisualLayers[i]
-            if (timeUs in layer.startTimeUs..layer.endTimeUs) {
-                drewAnyLayer = true
-                drawSingleLayer(canvas, layer, timeUs)
+        if (prepared.isNotEmpty()) {
+            for (i in prepared.indices) {
+                drawSingleLayer(canvas, prepared[i])
             }
-        }
-
-        if (!drewAnyLayer && fallbackPreviewBitmap != null && !fallbackPreviewBitmap.isRecycled) {
+        } else if (fallbackPreviewBitmap != null && !fallbackPreviewBitmap.isRecycled) {
             val safeFallback = ensureSoftwareBitmap(fallbackPreviewBitmap)
             canvas.drawBitmap(safeFallback, null, reusableBgRect, bgPaint)
             if (safeFallback !== fallbackPreviewBitmap && !safeFallback.isRecycled) safeFallback.recycle()
         }
+
+        canvas.restore()
     }
 
-    private fun drawSingleLayer(canvas: Canvas, layer: EditorLayer, timeUs: Long) {
-        val layerDurUs = layer.durationUs.coerceAtLeast(50_000L)
-        val remappedUs = ClipSpeedCurveService.remapLayerTimestampUs(
-            startTimeUs = layer.startTimeUs,
-            timelineTimeUs = timeUs,
-            speedMode = layer.speedMode,
-            speedCurve = layer.speedCurve,
-            effectiveOutputDurationUs = layerDurUs,
-            trackSpanDurationUs = layerDurUs
-        )
-        val transform = SelectionService.sanitizeTransform(
-            KeyframeInterpolationService.evaluateTrackAt(
-                track = project.keyframeTracks[layer.id],
-                timestampUs = remappedUs,
-                fallbackTransform = layer.baseTransform
-            )
-        )
+    private fun drawSingleLayer(canvas: Canvas, item: PreparedLayerFrame) {
+        val layer = item.layer
+        val transform = item.transform
         val zScale = (1f + transform.positionZ / 1000f).coerceIn(0.15f, 4.0f)
 
         canvas.save()
         val cx = outW * 0.5f
         val cy = outH * 0.5f
         canvas.translate(
-            cx + transform.positionX * scaleXFromPreview,
-            cy + transform.positionY * scaleYFromPreview
+            cx + transform.positionX * uniformScaleFromPreview,
+            cy + transform.positionY * uniformScaleFromPreview
         )
+        // Match Compose graphicsLayer 3D tilt (rotationX / rotationY) + Z rotation
+        if (abs(transform.rotationXDeg) > 0.05f || abs(transform.rotationYDeg) > 0.05f) {
+            reusableCamera.save()
+            val camInches = (-(14f * appDensity * densityScale) / 3f).coerceIn(-40f, -4f)
+            reusableCamera.setLocation(0f, 0f, camInches)
+            reusableCamera.rotateX(transform.rotationXDeg)
+            reusableCamera.rotateY(transform.rotationYDeg)
+            reusableCamera.getMatrix(reusableMatrix)
+            reusableCamera.restore()
+            canvas.concat(reusableMatrix)
+        }
         canvas.rotate(transform.rotationDeg)
         canvas.scale(
             transform.scaleX * zScale * (if (transform.flipX) -1f else 1f),
@@ -239,14 +400,17 @@ internal class S5CanvasFrameRenderer(
         layerPaint.alpha = alpha
         layerPaint.colorFilter = colorFilterCache[layer.id]
 
+        // 1. Outside / Center Shadow
         val shadowPaint = shadowPaintCache[layer.id]
         if (shadowPaint != null) {
             val sh = layer.shadowEffects.shadow
-            val dx = sh.offsetX * 0.45f * appDensity * densityScale
-            val dy = sh.offsetY * 0.45f * appDensity * densityScale
-            canvas.drawRect(dx, dy, outW + dx, outH + dy, shadowPaint)
+            val dx = if (sh.placement == EffectPlacement.OUTSIDE) sh.offsetX * pxUnit else sh.offsetX * pxUnit * 0.35f
+            val dy = if (sh.placement == EffectPlacement.OUTSIDE) sh.offsetY * pxUnit else sh.offsetY * pxUnit * 0.35f
+            val expand = if (sh.placement == EffectPlacement.CENTER) (sh.size * 0.12f * appDensity * densityScale) else 0f
+            canvas.drawRect(-expand + dx, -expand + dy, outW + expand + dx, outH + expand + dy, shadowPaint)
         }
 
+        // 2. Main layer content (shape mask + brush erase mask)
         val hasShapeMask = hasShapeMaskByLayer[layer.id] == true
         val hasBrushErase = hasBrushEraseByLayer[layer.id] == true
         if (hasShapeMask) {
@@ -265,10 +429,10 @@ internal class S5CanvasFrameRenderer(
                             eraserMask = layer.eraserMask,
                             activeStroke = null,
                             density = appDensity * densityScale,
-                            drawLayerContent = { drawLayerBody(canvas, layer, remappedUs, layerPaint) }
+                            drawLayerContent = { drawLayerBody(canvas, item, layerPaint) }
                         )
                     } else {
-                        drawLayerBody(canvas, layer, remappedUs, layerPaint)
+                        drawLayerBody(canvas, item, layerPaint)
                     }
                 }
             )
@@ -280,16 +444,62 @@ internal class S5CanvasFrameRenderer(
                 eraserMask = layer.eraserMask,
                 activeStroke = null,
                 density = appDensity * densityScale,
-                drawLayerContent = { drawLayerBody(canvas, layer, remappedUs, layerPaint) }
+                drawLayerContent = { drawLayerBody(canvas, item, layerPaint) }
             )
         } else {
-            drawLayerBody(canvas, layer, remappedUs, layerPaint)
+            drawLayerBody(canvas, item, layerPaint)
+        }
+
+        // 3. Inside Shadow
+        val insideShadowPaint = insideShadowPaintCache[layer.id]
+        if (insideShadowPaint != null) {
+            val sh = layer.shadowEffects.shadow
+            val spread = insideShadowPaint.strokeWidth
+            val dx = sh.offsetX * pxUnit
+            val dy = sh.offsetY * pxUnit
+            canvas.save()
+            canvas.clipRect(0f, 0f, outW.toFloat(), outH.toFloat())
+            canvas.drawRect(
+                -spread * 0.5f + dx,
+                -spread * 0.5f + dy,
+                outW + spread * 0.5f + dx,
+                outH + spread * 0.5f + dy,
+                insideShadowPaint
+            )
+            canvas.restore()
+        }
+
+        // 4. Border effect
+        val borderPaint = borderPaintCache[layer.id]
+        if (borderPaint != null) {
+            val bd = layer.shadowEffects.border
+            val half = borderPaint.strokeWidth * 0.5f
+            val inset = when (bd.placement) {
+                EffectPlacement.INSIDE -> half
+                EffectPlacement.CENTER -> 0f
+                EffectPlacement.OUTSIDE -> -half
+            }
+            canvas.drawRect(inset, inset, outW - inset, outH - inset, borderPaint)
+        }
+
+        // 5. Stroke effect
+        val strokePaint = strokePaintCache[layer.id]
+        if (strokePaint != null) {
+            val st = layer.shadowEffects.stroke
+            val half = strokePaint.strokeWidth * 0.5f
+            val inset = when (st.placement) {
+                EffectPlacement.INSIDE -> half
+                EffectPlacement.CENTER -> 0f
+                EffectPlacement.OUTSIDE -> -half
+            }
+            canvas.drawRect(inset, inset, outW - inset, outH - inset, strokePaint)
         }
 
         canvas.restore()
     }
 
-    private fun drawLayerBody(canvas: Canvas, layer: EditorLayer, remappedUs: Long, paint: Paint) {
+    private fun drawLayerBody(canvas: Canvas, item: PreparedLayerFrame, paint: Paint) {
+        val layer = item.layer
         val effectEntry = effectFrameCache[layer.id]
         if (effectEntry != null) {
             val (frame, bmp) = effectEntry
@@ -328,9 +538,7 @@ internal class S5CanvasFrameRenderer(
                 )
             }
             LayerType.VIDEO -> {
-                val bmp = layer.mediaUri?.let {
-                    decodeVideoFrame(it, (remappedUs - layer.startTimeUs).coerceAtLeast(0L))
-                }
+                val bmp = item.videoFrame?.bitmap
                 if (bmp != null && !bmp.isRecycled) {
                     drawBitmapCenterCrop(canvas, bmp, 0f, 0f, outW.toFloat(), outH.toFloat(), paint)
                 } else {
@@ -349,6 +557,13 @@ internal class S5CanvasFrameRenderer(
                     canvas.drawRect(0f, 0f, outW.toFloat(), outH.toFloat(), fallbackFillPaint)
                 }
             }
+        }
+    }
+
+    private fun getOrCreateVideoDecoder(layer: EditorLayer): SequentialVideoFrameDecoder? {
+        val uri = layer.mediaUri?.takeIf { it.isNotBlank() } ?: return null
+        return videoDecoders.getOrPut(layer.id) {
+            SequentialVideoFrameDecoder(context, uri)
         }
     }
 
@@ -393,7 +608,8 @@ internal class S5CanvasFrameRenderer(
                 setShadowLayer(6f * densityScale, 2f * densityScale, 3f * densityScale, Color.argb(190, 0, 0, 0))
             }
         }
-        val maxTextW = (outW - (24f * densityScale).roundToInt()).coerceAtLeast(100)
+        val horizontalPadPx = (24f * appDensity * densityScale).roundToInt()
+        val maxTextW = (outW - horizontalPadPx).coerceAtLeast(64)
         val align = when (style.alignMode) {
             TextAlignMode.START -> Layout.Alignment.ALIGN_NORMAL
             TextAlignMode.CENTER -> Layout.Alignment.ALIGN_CENTER
@@ -450,19 +666,6 @@ internal class S5CanvasFrameRenderer(
             }
             if (bmp != null) bitmapCache[uriStr] = bmp
             bmp
-        }.getOrNull()
-    }
-
-    private fun decodeVideoFrame(uriStr: String, localTimeUs: Long): Bitmap? {
-        val retriever = videoRetrievers.getOrPut(uriStr) {
-            MediaMetadataRetriever().apply {
-                runCatching { setDataSource(context, Uri.parse(uriStr)) }
-            }
-        }
-        val safeUs = localTimeUs.coerceAtLeast(0L)
-        return runCatching {
-            retriever.getFrameAtTime(safeUs, MediaMetadataRetriever.OPTION_CLOSEST)
-                ?: retriever.getFrameAtTime(safeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
         }.getOrNull()
     }
 
@@ -543,8 +746,8 @@ internal class S5CanvasFrameRenderer(
     }
 
     fun release() {
-        videoRetrievers.values.forEach { runCatching { it.release() } }
-        videoRetrievers.clear()
+        videoDecoders.values.forEach { runCatching { it.release() } }
+        videoDecoders.clear()
         cachedBlurBitmap?.takeIf { !it.isRecycled }?.recycle()
         cachedBlurBitmap = null
         bitmapCache.values.forEach { if (!it.isRecycled) it.recycle() }
@@ -556,6 +759,9 @@ internal class S5CanvasFrameRenderer(
         effectFrameCache.clear()
         colorFilterCache.clear()
         shadowPaintCache.clear()
+        insideShadowPaintCache.clear()
+        borderPaintCache.clear()
+        strokePaintCache.clear()
         hasShapeMaskByLayer.clear()
         hasBrushEraseByLayer.clear()
     }
