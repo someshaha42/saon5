@@ -9,12 +9,6 @@ import androidx.lifecycle.viewModelScope
 import com.example.core.export.AppExportManager
 import com.example.core.export.ExportCacheStore
 import com.example.core.export.ExportState
-import com.example.core.depth.DepthEffectData
-import com.example.core.depth.DepthEffectType
-import com.example.core.effects.UnifiedEffectData
-import com.example.core.effects.UnifiedEffectType
-import com.example.core.emboss.EmbossEffectData
-import com.example.core.emboss.EmbossStyle
 import com.example.core.model.AspectRatioPreset
 import com.example.core.model.BezierControlPoint
 import com.example.core.model.BezierCurveData
@@ -201,13 +195,7 @@ data class S5UiState(
     val transformRotationAxis: TransformRotationAxis = TransformRotationAxis.Z,
     val isTransformScaleLinked: Boolean = true,
     // Drawing Option Panel state
-    val drawingEditor: DrawingEditorState = DrawingEditorState(),
-    // Emboss & Deboss + 3D Depth + Unified 12 CPU Effects Option Panel state
-    val draftEffect: EmbossEffectData = EmbossEffectData(),
-    val draftDepthEffect: DepthEffectData = DepthEffectData(),
-    val draftUnifiedEffect: UnifiedEffectData = UnifiedEffectData(),
-    val isEffectSettingsOpen: Boolean = false,
-    val draftEffectTargetLayerId: String? = null
+    val drawingEditor: DrawingEditorState = DrawingEditorState()
 ) {
     val activeProject: EditorProject?
         get() = projects.firstOrNull { it.id == activeProjectId }
@@ -221,8 +209,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private val historyService = KeyframeHistoryService(maxSteps = 50)
     private val graphHistoryService = GraphHistoryService()
     private val speedCurveHistoryService = SpeedCurveHistoryService()
-    private val effectUndoStack = ArrayDeque<Triple<EmbossEffectData, DepthEffectData, UnifiedEffectData>>()
-    private val effectRedoStack = ArrayDeque<Triple<EmbossEffectData, DepthEffectData, UnifiedEffectData>>()
     private val maskUndoStack = ArrayDeque<LayerMaskData>()
     private val maskRedoStack = ArrayDeque<LayerMaskData>()
     private val shadowUndoStack = ArrayDeque<LayerShadowBundle>()
@@ -274,9 +260,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val draftMask: LayerMaskData? = null,
         val draftCanvasBackground: CanvasBackgroundSettings? = null,
         val draftLayerBackground: CanvasBackgroundSettings? = null,
-        val draftEffect: EmbossEffectData? = null,
-        val draftDepthEffect: DepthEffectData? = null,
-        val draftUnifiedEffect: UnifiedEffectData? = null,
         val drawingEditor: DrawingEditorState? = null
     )
 
@@ -1685,19 +1668,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     applySpeedCurveSnapshot(category, restored)
                     refreshHistoryFlags()
                 }
-                OptionPanelType.EFFECT -> {
-                    val prev = effectUndoStack.removeLastOrNull() ?: return
-                    effectRedoStack.addLast(Triple(state.draftEffect, state.draftDepthEffect, state.draftUnifiedEffect))
-                    _uiState.update {
-                        it.copy(
-                            draftEffect = prev.first,
-                            draftDepthEffect = prev.second,
-                            draftUnifiedEffect = prev.third,
-                            isEffectSettingsOpen = prev.first.isActive || prev.second.isActive || prev.third.isActive
-                        )
-                    }
-                    refreshHistoryFlags()
-                }
                 OptionPanelType.MASK -> {
                     val prev = maskUndoStack.removeLastOrNull() ?: return
                     maskRedoStack.addLast(state.draftMask)
@@ -1748,19 +1718,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     applySpeedCurveSnapshot(category, restored)
                     refreshHistoryFlags()
                 }
-                OptionPanelType.EFFECT -> {
-                    val next = effectRedoStack.removeLastOrNull() ?: return
-                    effectUndoStack.addLast(Triple(state.draftEffect, state.draftDepthEffect, state.draftUnifiedEffect))
-                    _uiState.update {
-                        it.copy(
-                            draftEffect = next.first,
-                            draftDepthEffect = next.second,
-                            draftUnifiedEffect = next.third,
-                            isEffectSettingsOpen = next.first.isActive || next.second.isActive || next.third.isActive
-                        )
-                    }
-                    refreshHistoryFlags()
-                }
                 OptionPanelType.MASK -> {
                     val next = maskRedoStack.removeLastOrNull() ?: return
                     maskUndoStack.addLast(state.draftMask)
@@ -1783,13 +1740,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         syncLiveTransformsAt(restored, state.playback.currentTimeUs)
         refreshHistoryFlags()
         persistProjects()
-    }
-
-    private fun pushEffectUndoSnapshot() {
-        val st = _uiState.value
-        effectUndoStack.addLast(Triple(st.draftEffect, st.draftDepthEffect, st.draftUnifiedEffect))
-        if (effectUndoStack.size > 30) effectUndoStack.removeFirst()
-        effectRedoStack.clear()
     }
 
     private fun pushMaskUndoSnapshot() {
@@ -1819,8 +1769,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         } else {
                             false to false
                         }
-                    OptionPanelType.EFFECT ->
-                        effectUndoStack.isNotEmpty() to effectRedoStack.isNotEmpty()
                     OptionPanelType.MASK ->
                         maskUndoStack.isNotEmpty() to maskRedoStack.isNotEmpty()
                     OptionPanelType.SHADOW ->
@@ -1870,10 +1818,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
         if (panel == OptionPanelType.SPEED) {
             speedCurveHistoryService.clear()
-        }
-        if (panel == OptionPanelType.EFFECT) {
-            effectUndoStack.clear()
-            effectRedoStack.clear()
         }
         if (panel == OptionPanelType.MASK) {
             maskUndoStack.clear()
@@ -2008,11 +1952,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 canvasBackgroundTarget = CanvasBackgroundTarget.BACKGROUND,
                 draftBackgroundTargetLayerId = targetBgLayer?.id,
                 draftLayerBackground = if (panel == OptionPanelType.CANVAS_BACKGROUND && savedDraft?.draftLayerBackground != null) savedDraft.draftLayerBackground else targetBgLayer?.background ?: CanvasBackgroundSettings(),
-                draftEffectTargetLayerId = targetBgLayer?.id,
-                draftEffect = if (panel == OptionPanelType.EFFECT && savedDraft?.draftEffect != null) savedDraft.draftEffect else targetBgLayer?.embossEffect ?: EmbossEffectData(),
-                draftDepthEffect = if (panel == OptionPanelType.EFFECT && savedDraft?.draftDepthEffect != null) savedDraft.draftDepthEffect else targetBgLayer?.depthEffect ?: DepthEffectData(),
-                draftUnifiedEffect = if (panel == OptionPanelType.EFFECT && savedDraft?.draftUnifiedEffect != null) savedDraft.draftUnifiedEffect else targetBgLayer?.unifiedEffect ?: UnifiedEffectData(),
-                isEffectSettingsOpen = false,
                 isEyedropperActive = false,
                 drawingEditor = if (panel == OptionPanelType.DRAWING) {
                     savedDraft?.drawingEditor ?: run {
@@ -2047,221 +1986,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (layer.type != LayerType.TEXT) return
         selectLayer(layerId)
         openOptionPanel(OptionPanelType.TEXT)
-    }
-
-    // ---- Emboss & Deboss + 3D Depth Effect Option Panel ----
-
-    fun selectDraftEffect(style: EmbossStyle) {
-        if (_uiState.value.draftEffect.style != style) pushEffectUndoSnapshot()
-        _uiState.update { st ->
-            val keepDepth = if (st.draftEffect.style == style) {
-                st.draftEffect.depth
-            } else {
-                EmbossEffectData.DEFAULT_DEPTH
-            }
-            st.copy(
-                draftEffect = EmbossEffectData(style = style, depth = keepDepth),
-                draftDepthEffect = DepthEffectData(type = null),
-                draftUnifiedEffect = UnifiedEffectData(type = null),
-                isEffectSettingsOpen = true
-            )
-        }
-        refreshHistoryFlags()
-    }
-
-    fun updateDraftEffectDepth(depth: Float) {
-        val clamped = depth.coerceIn(EmbossEffectData.MIN_DEPTH, EmbossEffectData.MAX_DEPTH)
-        _uiState.update { st ->
-            st.copy(draftEffect = st.draftEffect.copy(depth = clamped))
-        }
-    }
-
-    fun selectDraftDepthEffect(type: DepthEffectType) {
-        if (_uiState.value.draftDepthEffect.type != type) pushEffectUndoSnapshot()
-        _uiState.update { st ->
-            val next = if (st.draftDepthEffect.type == type) {
-                st.draftDepthEffect
-            } else {
-                DepthEffectData(
-                    type = type,
-                    depth = DepthEffectData.DEFAULT_DEPTH,
-                    colorBlend = DepthEffectData.DEFAULT_COLOR_BLEND,
-                    solidColorArgb = st.draftDepthEffect.solidColorArgb
-                )
-            }
-            st.copy(
-                draftDepthEffect = next,
-                draftEffect = EmbossEffectData(style = null),
-                draftUnifiedEffect = UnifiedEffectData(type = null),
-                isEffectSettingsOpen = true
-            )
-        }
-        refreshHistoryFlags()
-    }
-
-    fun updateDraftDepthValue(depth: Float) {
-        val clamped = depth.coerceIn(DepthEffectData.MIN_VALUE, DepthEffectData.MAX_VALUE)
-        _uiState.update { st ->
-            st.copy(draftDepthEffect = st.draftDepthEffect.copy(depth = clamped))
-        }
-    }
-
-    fun updateDraftExtrusionColorBlend(blend: Float) {
-        val clamped = blend.coerceIn(DepthEffectData.MIN_VALUE, DepthEffectData.MAX_VALUE)
-        _uiState.update { st ->
-            st.copy(draftDepthEffect = st.draftDepthEffect.copy(colorBlend = clamped))
-        }
-    }
-
-    fun updateDraftExtrusionColor(colorArgb: Long) {
-        _uiState.update { st ->
-            st.copy(draftDepthEffect = st.draftDepthEffect.copy(solidColorArgb = colorArgb))
-        }
-    }
-
-    fun backToEffectGallery() {
-        _uiState.update { it.copy(isEffectSettingsOpen = false) }
-    }
-
-    fun selectDraftUnifiedEffect(type: UnifiedEffectType) {
-        if (_uiState.value.draftUnifiedEffect.type != type) pushEffectUndoSnapshot()
-        _uiState.update { st ->
-            val next = if (st.draftUnifiedEffect.type == type) {
-                st.draftUnifiedEffect
-            } else {
-                UnifiedEffectData(
-                    type = type,
-                    intensity = UnifiedEffectData.DEFAULT_INTENSITY,
-                    shadowColorArgb = st.draftUnifiedEffect.shadowColorArgb
-                )
-            }
-            st.copy(
-                draftUnifiedEffect = next,
-                draftEffect = EmbossEffectData(style = null),
-                draftDepthEffect = DepthEffectData(type = null),
-                isEffectSettingsOpen = true
-            )
-        }
-        refreshHistoryFlags()
-    }
-
-    fun updateDraftUnifiedEffectIntensity(intensity: Float) {
-        val clamped = intensity.coerceIn(UnifiedEffectData.MIN_INTENSITY, UnifiedEffectData.MAX_INTENSITY)
-        _uiState.update { st ->
-            st.copy(draftUnifiedEffect = st.draftUnifiedEffect.copy(intensity = clamped))
-        }
-    }
-
-    fun updateDraftColoredShadowColor(colorArgb: Long) {
-        _uiState.update { st ->
-            st.copy(draftUnifiedEffect = st.draftUnifiedEffect.copy(shadowColorArgb = colorArgb))
-        }
-    }
-
-    fun clearDraftEffect() {
-        pushEffectUndoSnapshot()
-        _uiState.update {
-            it.copy(
-                draftEffect = EmbossEffectData(style = null, depth = EmbossEffectData.DEFAULT_DEPTH),
-                draftDepthEffect = DepthEffectData(type = null, depth = DepthEffectData.DEFAULT_DEPTH),
-                draftUnifiedEffect = UnifiedEffectData(type = null, intensity = UnifiedEffectData.DEFAULT_INTENSITY),
-                isEffectSettingsOpen = false
-            )
-        }
-        refreshHistoryFlags()
-    }
-
-    fun commitUnifiedEffectAndClose(finalUnifiedEffect: UnifiedEffectData) {
-        val state = _uiState.value
-        val targetId = state.draftEffectTargetLayerId
-            ?: state.selectedLayerId
-            ?: state.activeProject?.layers?.firstOrNull { !it.isHidden && it.type != LayerType.AUDIO }?.id
-        if (targetId != null) {
-            val normalized = finalUnifiedEffect.takeIf { it.isActive }
-            updateActiveProject(pushUndo = true) { p ->
-                p.copy(
-                    layers = p.layers.map { l ->
-                        if (l.id == targetId) {
-                            l.copy(
-                                unifiedEffect = normalized,
-                                embossEffect = null,
-                                depthEffect = null
-                            )
-                        } else l
-                    }
-                )
-            }
-            val label = normalized?.type?.displayName
-            showToast(if (label != null) "$label applied" else "Effect removed")
-        }
-        savedPanelDrafts.remove(panelDraftKey(OptionPanelType.EFFECT, targetId))
-        _uiState.update {
-            it.copy(
-                editorMode = EditorMode.NORMAL,
-                activeOptionPanel = null,
-                isEffectSettingsOpen = false,
-                draftEffectTargetLayerId = null
-            )
-        }
-        refreshHistoryFlags()
-    }
-
-    fun commitEffectAndClose(finalEffect: EmbossEffectData) {
-        val state = _uiState.value
-        val targetId = state.draftEffectTargetLayerId
-            ?: state.selectedLayerId
-            ?: state.activeProject?.layers?.firstOrNull { !it.isHidden && it.type != LayerType.AUDIO }?.id
-        if (targetId != null) {
-            val normalized = finalEffect.takeIf { it.isActive }
-            updateActiveProject(pushUndo = true) { p ->
-                p.copy(
-                    layers = p.layers.map { l ->
-                        if (l.id == targetId) l.copy(embossEffect = normalized, depthEffect = null, unifiedEffect = null) else l
-                    }
-                )
-            }
-            val label = normalized?.style?.shortName
-            showToast(if (label != null) "$label applied" else "Effect removed")
-        }
-        savedPanelDrafts.remove(panelDraftKey(OptionPanelType.EFFECT, targetId))
-        _uiState.update {
-            it.copy(
-                editorMode = EditorMode.NORMAL,
-                activeOptionPanel = null,
-                isEffectSettingsOpen = false,
-                draftEffectTargetLayerId = null
-            )
-        }
-        refreshHistoryFlags()
-    }
-
-    fun commitDepthEffectAndClose(finalDepthEffect: DepthEffectData) {
-        val state = _uiState.value
-        val targetId = state.draftEffectTargetLayerId
-            ?: state.selectedLayerId
-            ?: state.activeProject?.layers?.firstOrNull { !it.isHidden && it.type != LayerType.AUDIO }?.id
-        if (targetId != null) {
-            val normalized = finalDepthEffect.takeIf { it.isActive }
-            updateActiveProject(pushUndo = true) { p ->
-                p.copy(
-                    layers = p.layers.map { l ->
-                        if (l.id == targetId) l.copy(depthEffect = normalized, embossEffect = null, unifiedEffect = null) else l
-                    }
-                )
-            }
-            val label = normalized?.type?.shortName
-            showToast(if (label != null) "$label applied" else "Effect removed")
-        }
-        savedPanelDrafts.remove(panelDraftKey(OptionPanelType.EFFECT, targetId))
-        _uiState.update {
-            it.copy(
-                editorMode = EditorMode.NORMAL,
-                activeOptionPanel = null,
-                isEffectSettingsOpen = false,
-                draftEffectTargetLayerId = null
-            )
-        }
-        refreshHistoryFlags()
     }
 
     fun selectShadowTab(tab: ShadowToolTab) {
@@ -3119,7 +2843,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val layer = state.selectedLayer
         val keyLayerId = when (panel) {
             OptionPanelType.SPEED -> state.draftSpeedTargetLayerId ?: layer?.id
-            OptionPanelType.EFFECT -> state.draftEffectTargetLayerId ?: layer?.id
             OptionPanelType.CANVAS_BACKGROUND -> null
             OptionPanelType.MASK -> layer?.id ?: state.activeProject?.layers?.firstOrNull { it.type != LayerType.AUDIO }?.id
             else -> layer?.id
@@ -3157,9 +2880,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     draftMask = state.draftMask,
                     draftCanvasBackground = state.draftCanvasBackground,
                     draftLayerBackground = state.draftLayerBackground,
-                    draftEffect = state.draftEffect,
-                    draftDepthEffect = state.draftDepthEffect,
-                    draftUnifiedEffect = state.draftUnifiedEffect,
                     drawingEditor = state.drawingEditor
                 )
             }
@@ -3174,27 +2894,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         })
                     }
                     showToast("Shadow applied")
-                }
-                OptionPanelType.EFFECT -> {
-                    val targetId = state.draftEffectTargetLayerId ?: layer?.id
-                    if (targetId != null) {
-                        val unifiedNorm = state.draftUnifiedEffect.takeIf { it.isActive }
-                        val depthNorm = if (unifiedNorm == null) state.draftDepthEffect.takeIf { it.isActive } else null
-                        val embossNorm = if (unifiedNorm == null && depthNorm == null) state.draftEffect.takeIf { it.isActive } else null
-                        updateActiveProject(pushUndo = true) { p ->
-                            p.copy(layers = p.layers.map {
-                                if (it.id == targetId) it.copy(
-                                    unifiedEffect = unifiedNorm,
-                                    depthEffect = depthNorm,
-                                    embossEffect = embossNorm
-                                ) else it
-                            })
-                        }
-                        val label = unifiedNorm?.type?.displayName
-                            ?: depthNorm?.type?.shortName
-                            ?: embossNorm?.style?.shortName
-                        showToast(if (label != null) "$label applied" else "Effect removed")
-                    }
                 }
                 OptionPanelType.FILTER -> if (layer != null) {
                     updateActiveProject(pushUndo = true) { p ->

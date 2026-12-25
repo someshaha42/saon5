@@ -51,7 +51,6 @@ import com.example.features.editor.LayerEraserMaskRenderer
 import com.example.features.editor.LayerMaskRenderer
 import com.example.features.panels.findCanvasReferenceLayer
 import com.example.core.storage.SourceMediaResolver
-import com.example.features.panels.tools.EmbossLayerSourceLoader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -1190,33 +1189,7 @@ private class ProjectFrameRenderer(
             if (hasMask || hasErase || hasShadow) {
                 anyComplexOverlay = true
             }
-            // Pre-resolve cached effect bitmaps once instead of rebuilding cache keys every frame
-            val savedUnified = layer.unifiedEffect?.takeIf { it.isActive && it.type != null }
-            val savedDepth = layer.depthEffect?.takeIf { it.isActive && it.type != null }
-            val savedEmboss = layer.embossEffect?.takeIf { it.isActive && it.style != null }
-            if (savedUnified != null || savedDepth != null || savedEmboss != null) {
-                val keys = when {
-                    savedUnified != null ->
-                        EmbossLayerSourceLoader.buildUnifiedEffectRenderKey(layer, savedUnified, "FINAL", projectAspectRatio) to
-                            EmbossLayerSourceLoader.buildUnifiedEffectRenderKey(layer, savedUnified, "PREVIEW", projectAspectRatio)
-                    savedDepth != null ->
-                        EmbossLayerSourceLoader.buildDepthRenderKey(layer, savedDepth, "FINAL", projectAspectRatio) to
-                            EmbossLayerSourceLoader.buildDepthRenderKey(layer, savedDepth, "PREVIEW", projectAspectRatio)
-                    savedEmboss != null ->
-                        EmbossLayerSourceLoader.buildRenderKey(layer, savedEmboss, "FINAL", projectAspectRatio) to
-                            EmbossLayerSourceLoader.buildRenderKey(layer, savedEmboss, "PREVIEW", projectAspectRatio)
-                    else -> null
-                }
-                val cached = keys?.let {
-                    EmbossLayerSourceLoader.getBestCachedRender(it.first, it.second)?.first?.bitmap
-                }
-                if (cached != null && !cached.isRecycled) {
-                    val safe = ensureSoftwareBitmap(cached)
-                    if (safe !== cached) effectOwnedBitmaps.add(safe)
-                    effectBitmapCache[layer.id] = safe
-                }
-            }
-            if (layer.type == LayerType.TEXT && !effectBitmapCache.containsKey(layer.id)) {
+            if (layer.type == LayerType.TEXT) {
                 renderTextLayerToBitmap(layer)?.let { textBitmapCache[layer.id] = it }
             }
         }
@@ -1238,9 +1211,6 @@ private class ProjectFrameRenderer(
         if (videoLayer.mask.hasActiveMasks()) return null
         if (videoLayer.eraserMask.strokes.isNotEmpty()) return null
         if (videoLayer.shadowEffects.shadow.enabled) return null
-        if (videoLayer.unifiedEffect?.isActive == true) return null
-        if (videoLayer.depthEffect?.isActive == true) return null
-        if (videoLayer.embossEffect?.isActive == true) return null
 
         // Overlays must be static (no animated keyframes and present for full timeline) so they bake once into a GL texture
         val overlays = visibleVisuals.filter { it.id != videoLayer.id }

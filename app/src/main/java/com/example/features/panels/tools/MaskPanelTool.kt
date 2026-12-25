@@ -181,7 +181,7 @@ fun MaskPanelBody(
             Spacer(modifier = Modifier.size(48.dp))
         }
 
-        // Main Mask Tool Row — strictly the 5 active items (None, Split, Mirror, Rectangle, Circle)
+        // Main Mask Tool Row — strictly Split & Circle only
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -189,7 +189,7 @@ fun MaskPanelBody(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceEvenly
         ) {
-            LayerMaskShape.entries.forEach { shape ->
+            listOf(LayerMaskShape.SPLIT, LayerMaskShape.CIRCLE).forEach { shape ->
                 val isSelected = mask.shape == shape
                 val isCommittedInStack = shape != LayerMaskShape.NONE && mask.isShapeCommitted(shape)
                 val iconTint = when {
@@ -343,33 +343,6 @@ private fun MaskShapeIcon(
                 )
             }
 
-            LayerMaskShape.MIRROR -> {
-                val rw = w - pad * 2f
-                val rh = h - pad * 2f
-                drawRoundRect(
-                    color = tint.copy(alpha = 0.25f),
-                    topLeft = Offset(pad, pad),
-                    size = Size(rw, rh),
-                    cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
-                )
-                val bandH = rh * 0.42f
-                drawRect(
-                    color = tint,
-                    topLeft = Offset(pad, (h - bandH) * 0.5f),
-                    size = Size(rw, bandH)
-                )
-            }
-
-            LayerMaskShape.ROUND_SQUARE -> {
-                drawRoundRect(
-                    color = tint,
-                    topLeft = Offset(pad + 1.dp.toPx(), pad + 1.dp.toPx()),
-                    size = Size(w - (pad + 1.dp.toPx()) * 2f, h - (pad + 1.dp.toPx()) * 2f),
-                    cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
-                    style = Stroke(width = 2.6.dp.toPx())
-                )
-            }
-
             LayerMaskShape.CIRCLE -> {
                 val r = (minOf(w, h) * 0.5f) - pad - 1.dp.toPx()
                 drawCircle(
@@ -378,6 +351,7 @@ private fun MaskShapeIcon(
                     center = Offset(w * 0.5f, h * 0.5f)
                 )
             }
+            else -> Unit
         }
     }
 }

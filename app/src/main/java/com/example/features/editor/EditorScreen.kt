@@ -29,8 +29,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -70,12 +68,6 @@ import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
-import com.example.core.depth.DepthEffectData
-import com.example.core.depth.ui.DepthEffectPreviewViewModel
-import com.example.core.effects.UnifiedEffectData
-import com.example.core.effects.UnifiedEffectsViewModel
-import com.example.core.emboss.EmbossEffectData
-import com.example.core.emboss.EmbossPreviewViewModel
 import com.example.core.export.ExportState
 import com.example.core.model.EditorMode
 import com.example.core.model.LayerMaskShape
@@ -94,10 +86,8 @@ import com.example.features.editor.tools.PlayPauseToolButton
 import com.example.features.editor.tools.RedoToolButton
 import com.example.features.editor.tools.SplitClipToolButton
 import com.example.features.editor.tools.UndoToolButton
-import com.example.features.graphs.SpeedGraphEditorScreen
 import com.example.features.panels.OptionPanelSection
 import com.example.features.panels.ProjectSettingsExportPanel
-import com.example.features.panels.tools.EmbossLayerSourceLoader
 import com.example.ui.components.navyAmbientBackdrop
 import com.example.ui.components.neumorphicSurface
 import com.example.ui.theme.LocalS5Palette
@@ -125,14 +115,6 @@ fun EditorScreen(
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val liveTransformsState = viewModel.transformStateService.liveTransforms.collectAsStateWithLifecycle()
-    val unifiedEffectsViewModel: UnifiedEffectsViewModel = viewModel()
-    val unifiedEffectsUiState by unifiedEffectsViewModel.uiState.collectAsStateWithLifecycle()
-    val depthPreviewViewModel: DepthEffectPreviewViewModel = viewModel()
-    val depthUiState by depthPreviewViewModel.uiState.collectAsStateWithLifecycle()
-    val embossPreviewViewModel: EmbossPreviewViewModel = viewModel()
-    val embossUiState by embossPreviewViewModel.uiState.collectAsStateWithLifecycle()
-    var effectSourceBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
-    val toolbarPagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
 
     LaunchedEffect(state.playback.isPlaying) {
         if (!state.playback.isPlaying) return@LaunchedEffect
@@ -193,70 +175,6 @@ fun EditorScreen(
         }
     }
 
-    val isEffectModeActive = state.editorMode == EditorMode.OPTION_PANEL &&
-        state.activeOptionPanel == OptionPanelType.EFFECT
-    val effectTargetLayer = remember(displayProject.layers, state.draftEffectTargetLayerId, state.selectedLayerId) {
-        val targetId = state.draftEffectTargetLayerId ?: state.selectedLayerId
-        displayProject.layers.firstOrNull { it.id == targetId }
-            ?: displayProject.layers.firstOrNull { !it.isHidden && it.type != LayerType.AUDIO }
-    }
-    val latestDraftUnified by rememberUpdatedState(state.draftUnifiedEffect)
-    val latestDraftDepth by rememberUpdatedState(state.draftDepthEffect)
-    val latestDraftEmboss by rememberUpdatedState(state.draftEffect)
-
-    LaunchedEffect(
-        isEffectModeActive,
-        effectTargetLayer?.id,
-        effectTargetLayer?.mediaUri,
-        effectTargetLayer?.textStyle,
-        effectTargetLayer?.drawingData,
-        project.aspectRatio,
-        project.customAspectWidth,
-        project.customAspectHeight
-    ) {
-        if (!isEffectModeActive) {
-            effectSourceBitmap = null
-            unifiedEffectsViewModel.clearPreview()
-            depthPreviewViewModel.clearPreview()
-            embossPreviewViewModel.clearPreview()
-            return@LaunchedEffect
-        }
-        val target = effectTargetLayer
-        val src = if (target != null) {
-            EmbossLayerSourceLoader.loadSourceBitmap(
-                context = context,
-                layer = target,
-                maxDecodeDim = 900,
-                targetAspectRatio = project.resolvedAspectRatio()
-            )
-        } else {
-            EmbossLayerSourceLoader.loadDemoSampleBitmap(context)
-        }
-        effectSourceBitmap = src
-
-        // Gallery sample thumbnails always showcase a crisp bold text sample ("Aa")
-        // while tapping any card applies the effect to the real selected canvas object.
-        val sampleTextBmp = EmbossLayerSourceLoader.loadEffectGallerySampleTextBitmap(context)
-        val thumbKey = "effect_gallery_sample_text_v1"
-        unifiedEffectsViewModel.loadThumbnails(thumbKey, sampleTextBmp)
-        depthPreviewViewModel.loadThumbnails(thumbKey, sampleTextBmp)
-        embossPreviewViewModel.loadThumbnails(thumbKey, sampleTextBmp)
-
-        if (src != null) {
-            when {
-                latestDraftUnified.type != null && latestDraftUnified.isActive ->
-                    unifiedEffectsViewModel.updatePreview(src, latestDraftUnified)
-                latestDraftDepth.type != null && latestDraftDepth.isActive ->
-                    depthPreviewViewModel.updatePreview(src, latestDraftDepth)
-                latestDraftEmboss.style != null && latestDraftEmboss.isActive -> {
-                    latestDraftEmboss.style?.let { st ->
-                        embossPreviewViewModel.selectEffectAndPreview(src, st, latestDraftEmboss.depth)
-                    }
-                }
-            }
-        }
-    }
-
     val canvasGesturesEnabled = !state.isEyedropperActive &&
         !isPickerEyedropperActive &&
         state.activeOptionPanel != OptionPanelType.DRAWING &&
@@ -277,19 +195,8 @@ fun EditorScreen(
                 }
                 ExportState.Idle -> viewModel.showExportSheet(false)
             }
-            isEffectModeActive && state.isEffectSettingsOpen -> viewModel.backToEffectGallery()
             state.editorMode == EditorMode.OPTION_PANEL -> {
-                if (state.activeOptionPanel == OptionPanelType.EFFECT) {
-                    unifiedEffectsViewModel.cancelPreviewJobOnly()
-                    depthPreviewViewModel.cancelPreviewJobOnly()
-                    embossPreviewViewModel.cancelPreviewJobOnly()
-                    viewModel.closeOptionPanel(applyChanges = false)
-                    unifiedEffectsViewModel.clearPreview()
-                    depthPreviewViewModel.clearPreview()
-                    embossPreviewViewModel.clearPreview()
-                } else {
-                    viewModel.closeOptionPanel(applyChanges = false)
-                }
+                viewModel.closeOptionPanel(applyChanges = false)
             }
             state.isFullscreenPreview -> viewModel.toggleFullscreenPreview()
             else -> viewModel.goHome()
@@ -405,25 +312,6 @@ fun EditorScreen(
                     draftMask = if (state.activeOptionPanel == OptionPanelType.MASK) state.draftMask else null,
                     onUpdateDraftMask = { viewModel.updateDraftMask(it) },
                     draftShadowEffects = if (state.activeOptionPanel == OptionPanelType.SHADOW) state.draftShadow else null,
-                    draftEffectTargetLayerId = if (isEffectModeActive) effectTargetLayer?.id else null,
-                    draftEffectPreviewFrame = if (isEffectModeActive) {
-                        unifiedEffectsUiState.previewFrame
-                            ?: depthUiState.previewFrame
-                            ?: embossUiState.previewBitmap?.let {
-                                com.example.core.depth.processing.RenderedEffectFrame(it)
-                            }
-                    } else null,
-                    isDraftEffectCleared = isEffectModeActive && (
-                        state.draftUnifiedEffect.type == null &&
-                            state.draftDepthEffect.type == null &&
-                            state.draftEffect.style == null
-                        ),
-                    draftSpeedTargetLayerId = if (state.activeOptionPanel == OptionPanelType.SPEED) state.draftSpeedTargetLayerId else null,
-                    draftSpeedMode = if (state.activeOptionPanel == OptionPanelType.SPEED) state.draftAppliedSpeedMode else null,
-                    draftSpeedMultiplier = if (state.activeOptionPanel == OptionPanelType.SPEED) state.draftSpeed else null,
-                    draftSpeedCurve = if (state.activeOptionPanel == OptionPanelType.SPEED) state.draftSpeedCurve else null,
-                    draftKeepPitch = if (state.activeOptionPanel == OptionPanelType.SPEED) state.draftKeepPitch else null,
-                    draftPitchSemitones = if (state.activeOptionPanel == OptionPanelType.SPEED) state.draftPitch else null,
                     drawingState = if (state.activeOptionPanel == OptionPanelType.DRAWING) state.drawingEditor else null,
                     onDrawingCommitStroke = { viewModel.commitDrawingStroke(it) },
                     onDrawingCommitMaskStroke = { viewModel.commitDrawingMaskStroke(it) },
@@ -509,74 +397,10 @@ fun EditorScreen(
                         if (focusLayout.isFocusActive && state.activeOptionPanel != null) {
                             val activePanel = state.activeOptionPanel
                             val onCancelPanel: () -> Unit = {
-                                if (activePanel == OptionPanelType.EFFECT) {
-                                    unifiedEffectsViewModel.cancelPreviewJobOnly()
-                                    depthPreviewViewModel.cancelPreviewJobOnly()
-                                    embossPreviewViewModel.cancelPreviewJobOnly()
-                                    viewModel.closeOptionPanel(applyChanges = false)
-                                    unifiedEffectsViewModel.clearPreview()
-                                    depthPreviewViewModel.clearPreview()
-                                    embossPreviewViewModel.clearPreview()
-                                } else {
-                                    viewModel.closeOptionPanel(applyChanges = false)
-                                }
+                                viewModel.closeOptionPanel(applyChanges = false)
                             }
                             val onApplyPanel: () -> Unit = {
-                                if (activePanel == OptionPanelType.EFFECT) {
-                                    val draftUnified = state.draftUnifiedEffect
-                                    val draftDepth = state.draftDepthEffect
-                                    val draftEmboss = state.draftEffect
-                                    val target = effectTargetLayer
-
-                                    unifiedEffectsViewModel.cancelPreviewJobOnly()
-                                    depthPreviewViewModel.cancelPreviewJobOnly()
-                                    embossPreviewViewModel.cancelPreviewJobOnly()
-
-                                    val targetAspect = project.resolvedAspectRatio()
-                                    when {
-                                        draftUnified.type != null -> {
-                                            val liveFrame = unifiedEffectsUiState.previewFrame
-                                            if (draftUnified.isActive && target != null && liveFrame != null && EmbossLayerSourceLoader.isRenderable(liveFrame.bitmap)) {
-                                                val previewKey = EmbossLayerSourceLoader.buildUnifiedEffectRenderKey(
-                                                    target, draftUnified, "PREVIEW", targetAspect
-                                                )
-                                                EmbossLayerSourceLoader.putCachedRender(previewKey, liveFrame)
-                                            }
-                                            viewModel.commitUnifiedEffectAndClose(draftUnified)
-                                        }
-                                        draftDepth.type != null -> {
-                                            val liveFrame = depthUiState.previewFrame
-                                            if (draftDepth.isActive && target != null && liveFrame != null && EmbossLayerSourceLoader.isRenderable(liveFrame.bitmap)) {
-                                                val previewKey = EmbossLayerSourceLoader.buildDepthRenderKey(
-                                                    target, draftDepth, "PREVIEW", targetAspect
-                                                )
-                                                EmbossLayerSourceLoader.putCachedRender(previewKey, liveFrame)
-                                            }
-                                            viewModel.commitDepthEffectAndClose(draftDepth)
-                                        }
-                                        draftEmboss.style != null -> {
-                                            val livePreview = embossUiState.previewBitmap
-                                            if (draftEmboss.isActive && target != null && livePreview != null && EmbossLayerSourceLoader.isRenderable(livePreview)) {
-                                                val previewKey = EmbossLayerSourceLoader.buildRenderKey(
-                                                    target, draftEmboss, "PREVIEW", targetAspect
-                                                )
-                                                EmbossLayerSourceLoader.putCachedRender(
-                                                    previewKey,
-                                                    com.example.core.depth.processing.RenderedEffectFrame(livePreview)
-                                                )
-                                            }
-                                            viewModel.commitEffectAndClose(draftEmboss)
-                                        }
-                                        else -> {
-                                            viewModel.commitUnifiedEffectAndClose(draftUnified)
-                                        }
-                                    }
-                                    unifiedEffectsViewModel.clearPreview()
-                                    depthPreviewViewModel.clearPreview()
-                                    embossPreviewViewModel.clearPreview()
-                                } else {
-                                    viewModel.closeOptionPanel(applyChanges = true)
-                                }
+                                viewModel.closeOptionPanel(applyChanges = true)
                             }
                             val onCollapseClosePanel = onCancelPanel
                             // Clean Focused Single-Layer Strip (floating [ ✕  ✓ ] left, floating [ ◇+  ∠ ] right, NO ruler bar!)
@@ -655,76 +479,8 @@ fun EditorScreen(
                                 OptionPanelSection(
                                     panel = activePanel,
                                     state = state,
-                                    onCancel = {
-                                        if (state.activeOptionPanel == OptionPanelType.EFFECT && state.isEffectSettingsOpen) {
-                                            viewModel.backToEffectGallery()
-                                        } else {
-                                            if (state.activeOptionPanel == OptionPanelType.EFFECT) {
-                                                unifiedEffectsViewModel.clearPreview()
-                                                depthPreviewViewModel.clearPreview()
-                                                embossPreviewViewModel.clearPreview()
-                                            }
-                                            viewModel.closeOptionPanel(applyChanges = false)
-                                        }
-                                    },
-                                    onApply = {
-                                        if (state.activeOptionPanel == OptionPanelType.EFFECT) {
-                                            val draftUnified = state.draftUnifiedEffect
-                                            val draftDepth = state.draftDepthEffect
-                                            val draftEmboss = state.draftEffect
-                                            val target = effectTargetLayer
-
-                                            // Cancel in-flight preview jobs immediately so they don't hold CPU engine locks
-                                            unifiedEffectsViewModel.cancelPreviewJobOnly()
-                                            depthPreviewViewModel.cancelPreviewJobOnly()
-                                            embossPreviewViewModel.cancelPreviewJobOnly()
-
-                                            val targetAspect = project.resolvedAspectRatio()
-                                            when {
-                                                draftUnified.type != null -> {
-                                                    val liveFrame = unifiedEffectsUiState.previewFrame
-                                                    if (draftUnified.isActive && target != null && liveFrame != null && EmbossLayerSourceLoader.isRenderable(liveFrame.bitmap)) {
-                                                        val previewKey = EmbossLayerSourceLoader.buildUnifiedEffectRenderKey(
-                                                            target, draftUnified, "PREVIEW", targetAspect
-                                                        )
-                                                        EmbossLayerSourceLoader.putCachedRender(previewKey, liveFrame)
-                                                    }
-                                                    viewModel.commitUnifiedEffectAndClose(draftUnified)
-                                                }
-                                                draftDepth.type != null -> {
-                                                    val liveFrame = depthUiState.previewFrame
-                                                    if (draftDepth.isActive && target != null && liveFrame != null && EmbossLayerSourceLoader.isRenderable(liveFrame.bitmap)) {
-                                                        val previewKey = EmbossLayerSourceLoader.buildDepthRenderKey(
-                                                            target, draftDepth, "PREVIEW", targetAspect
-                                                        )
-                                                        EmbossLayerSourceLoader.putCachedRender(previewKey, liveFrame)
-                                                    }
-                                                    viewModel.commitDepthEffectAndClose(draftDepth)
-                                                }
-                                                draftEmboss.style != null -> {
-                                                    val livePreview = embossUiState.previewBitmap
-                                                    if (draftEmboss.isActive && target != null && livePreview != null && EmbossLayerSourceLoader.isRenderable(livePreview)) {
-                                                        val previewKey = EmbossLayerSourceLoader.buildRenderKey(
-                                                            target, draftEmboss, "PREVIEW", targetAspect
-                                                        )
-                                                        EmbossLayerSourceLoader.putCachedRender(
-                                                            previewKey,
-                                                            com.example.core.depth.processing.RenderedEffectFrame(livePreview)
-                                                        )
-                                                    }
-                                                    viewModel.commitEffectAndClose(draftEmboss)
-                                                }
-                                                else -> {
-                                                    viewModel.commitUnifiedEffectAndClose(draftUnified)
-                                                }
-                                            }
-                                            unifiedEffectsViewModel.clearPreview()
-                                            depthPreviewViewModel.clearPreview()
-                                            embossPreviewViewModel.clearPreview()
-                                        } else {
-                                            viewModel.closeOptionPanel(applyChanges = true)
-                                        }
-                                    },
+                                    onCancel = { viewModel.closeOptionPanel(applyChanges = false) },
+                                    onApply = { viewModel.closeOptionPanel(applyChanges = true) },
                                     onSelectShadowTab = { viewModel.selectShadowTab(it) },
                                     onUpdateShadow = { viewModel.updateDraftShadow(it) },
                                     onResetActiveShadow = { viewModel.resetActiveShadowEffect() },
@@ -771,112 +527,6 @@ fun EditorScreen(
                                     onToggleMaskInvert = { viewModel.toggleDraftMaskInvert() },
                                     onUpdateMaskFade = { viewModel.updateDraftMaskFade(it) },
                                     onTriggerMaskAutoFit = { viewModel.triggerMaskAutoFit() },
-                                    effectThumbnails = unifiedEffectsUiState.thumbnails,
-                                    depthEffectThumbnails = depthUiState.thumbnails,
-                                    embossEffectThumbnails = embossUiState.thumbnails,
-                                    isGeneratingEffectThumbnails = unifiedEffectsUiState.isGeneratingThumbnails ||
-                                        depthUiState.isGeneratingThumbnails ||
-                                        embossUiState.isGeneratingThumbnails,
-                                    isProcessingEffectPreview = unifiedEffectsUiState.isProcessingPreview ||
-                                        depthUiState.isProcessingPreview ||
-                                        embossUiState.isProcessingPreview,
-                                    isRenderingEffectFinal = unifiedEffectsUiState.isRenderingFinal ||
-                                        depthUiState.isRenderingFinal ||
-                                        embossUiState.isRenderingFinal,
-                                    effectErrorMessage = unifiedEffectsUiState.errorMessage
-                                        ?: depthUiState.errorMessage
-                                        ?: embossUiState.errorMessage,
-                                    onSelectEffectType = { type ->
-                                        depthPreviewViewModel.clearPreview()
-                                        embossPreviewViewModel.clearPreview()
-                                        viewModel.selectDraftUnifiedEffect(type)
-                                        val nextData = if (state.draftUnifiedEffect.type == type) {
-                                            state.draftUnifiedEffect
-                                        } else {
-                                            UnifiedEffectData(
-                                                type = type,
-                                                intensity = UnifiedEffectData.DEFAULT_INTENSITY,
-                                                shadowColorArgb = state.draftUnifiedEffect.shadowColorArgb
-                                            )
-                                        }
-                                        unifiedEffectsViewModel.updatePreview(effectSourceBitmap, nextData)
-                                    },
-                                    onUpdateEffectIntensity = { intensity ->
-                                        viewModel.updateDraftUnifiedEffectIntensity(intensity)
-                                        unifiedEffectsViewModel.updatePreview(
-                                            effectSourceBitmap,
-                                            state.draftUnifiedEffect.copy(intensity = intensity)
-                                        )
-                                    },
-                                    onUpdateColoredShadowColor = { colorArgb ->
-                                        viewModel.updateDraftColoredShadowColor(colorArgb)
-                                        unifiedEffectsViewModel.updatePreview(
-                                            effectSourceBitmap,
-                                            state.draftUnifiedEffect.copy(shadowColorArgb = colorArgb)
-                                        )
-                                    },
-                                    onSelectDepthEffectType = { type ->
-                                        unifiedEffectsViewModel.clearPreview()
-                                        embossPreviewViewModel.clearPreview()
-                                        viewModel.selectDraftDepthEffect(type)
-                                        val nextData = if (state.draftDepthEffect.type == type) {
-                                            state.draftDepthEffect
-                                        } else {
-                                            DepthEffectData(
-                                                type = type,
-                                                depth = DepthEffectData.DEFAULT_DEPTH,
-                                                colorBlend = DepthEffectData.DEFAULT_COLOR_BLEND,
-                                                solidColorArgb = state.draftDepthEffect.solidColorArgb
-                                            )
-                                        }
-                                        depthPreviewViewModel.updatePreview(effectSourceBitmap, nextData)
-                                    },
-                                    onUpdateDepthEffectValue = { depth ->
-                                        viewModel.updateDraftDepthValue(depth)
-                                        depthPreviewViewModel.updatePreview(
-                                            effectSourceBitmap,
-                                            state.draftDepthEffect.copy(depth = depth)
-                                        )
-                                    },
-                                    onUpdateExtrusionColorBlend = { blend ->
-                                        viewModel.updateDraftExtrusionColorBlend(blend)
-                                        depthPreviewViewModel.updatePreview(
-                                            effectSourceBitmap,
-                                            state.draftDepthEffect.copy(colorBlend = blend)
-                                        )
-                                    },
-                                    onUpdateExtrusionColor = { colorArgb ->
-                                        viewModel.updateDraftExtrusionColor(colorArgb)
-                                        depthPreviewViewModel.updatePreview(
-                                            effectSourceBitmap,
-                                            state.draftDepthEffect.copy(solidColorArgb = colorArgb)
-                                        )
-                                    },
-                                    onSelectEmbossStyle = { style ->
-                                        unifiedEffectsViewModel.clearPreview()
-                                        depthPreviewViewModel.clearPreview()
-                                        viewModel.selectDraftEffect(style)
-                                        val nextDepth = if (state.draftEffect.style == style) {
-                                            state.draftEffect.depth
-                                        } else {
-                                            EmbossEffectData.DEFAULT_DEPTH
-                                        }
-                                        embossPreviewViewModel.selectEffectAndPreview(
-                                            sourceBitmap = effectSourceBitmap,
-                                            style = style,
-                                            depth = nextDepth
-                                        )
-                                    },
-                                    onUpdateEmbossDepth = { depth ->
-                                        viewModel.updateDraftEffectDepth(depth)
-                                        embossPreviewViewModel.updateDepth(effectSourceBitmap, depth)
-                                    },
-                                    onClearEffect = {
-                                        viewModel.clearDraftEffect()
-                                        unifiedEffectsViewModel.clearPreview()
-                                        depthPreviewViewModel.clearPreview()
-                                        embossPreviewViewModel.clearPreview()
-                                    },
                                     modifier = Modifier.fillMaxSize()
                                 )
                                 }
@@ -1014,32 +664,11 @@ fun EditorScreen(
                         .height(1.dp)
                         .background(palette.divider)
                 )
-                // Minimal 2-dot page indicator for horizontal swipe discovery
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    repeat(2) { idx ->
-                        val active = toolbarPagerState.currentPage == idx
-                        Box(
-                            modifier = Modifier
-                                .height(3.dp)
-                                .width(if (active) 16.dp else 5.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (active) palette.accentBlue else palette.textMuted.copy(alpha = 0.45f)
-                                )
-                        )
-                    }
-                }
-                HorizontalPager(
-                    state = toolbarPagerState,
-                    modifier = Modifier
-                        .fillMaxWidth()
                         .height(60.dp)
+                        .padding(horizontal = 4.dp)
                         .pointerInput(state.playback.isPlaying) {
                             if (!state.playback.isPlaying) return@pointerInput
                             awaitEachGesture {
@@ -1051,55 +680,29 @@ fun EditorScreen(
                                 }
                             }
                         }
-                        .testTag("bottom_toolbar_pager")
-                ) { page ->
-                    if (page == 0) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceEvenly
-                        ) {
-                            val exportLabel = if (state.isExporting) {
-                                "${(state.exportProgress * 100f).toInt().coerceIn(0, 100)}%"
-                            } else {
-                                stringResource(R.string.tool_export)
-                            }
-                            BottomToolItem(AppIcons.Media.upload, exportLabel, "tool_export") {
-                                viewModel.showExportSheet(true)
-                            }
-                            BottomToolItem(AppIcons.Media.photoLibrary, stringResource(R.string.tool_media), "tool_media") {
-                                viewModel.openOptionPanel(OptionPanelType.MEDIA)
-                            }
-                            BottomToolItem(AppIcons.AudioAndSpeed.speed, stringResource(R.string.tool_speed), "tool_speed") {
-                                viewModel.openOptionPanel(OptionPanelType.SPEED)
-                            }
-                            BottomToolItem(AppIcons.Editor.moveResize, stringResource(R.string.tool_transform), "tool_transform") {
-                                viewModel.openOptionPanel(OptionPanelType.TRANSFORM)
-                            }
-                            BottomToolItem(AppIcons.EffectsAndDepth.vignette, stringResource(R.string.tool_mask), "tool_mask") {
-                                viewModel.openOptionPanel(OptionPanelType.MASK)
-                            }
-                            BottomToolItem(AppIcons.DrawingAndMask.brush, stringResource(R.string.tool_drawing), "tool_drawing") {
-                                viewModel.openOptionPanel(OptionPanelType.DRAWING)
-                            }
-                        }
+                        .testTag("bottom_toolbar_pager"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    val exportLabel = if (state.isExporting) {
+                        "${(state.exportProgress * 100f).toInt().coerceIn(0, 100)}%"
                     } else {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.Start)
-                        ) {
-                            BottomToolItem(AppIcons.Editor.layers, stringResource(R.string.tool_shadow), "tool_shadow") {
-                                viewModel.openOptionPanel(OptionPanelType.SHADOW)
-                            }
-                            BottomToolItem(AppIcons.EffectsAndDepth.sparkle, stringResource(R.string.tool_effect), "tool_effect") {
-                                viewModel.openOptionPanel(OptionPanelType.EFFECT)
-                            }
-                        }
+                        stringResource(R.string.tool_export)
+                    }
+                    BottomToolItem(AppIcons.Media.upload, exportLabel, "tool_export") {
+                        viewModel.showExportSheet(true)
+                    }
+                    BottomToolItem(AppIcons.Media.photoLibrary, stringResource(R.string.tool_media), "tool_media") {
+                        viewModel.openOptionPanel(OptionPanelType.MEDIA)
+                    }
+                    BottomToolItem(AppIcons.EffectsAndDepth.vignette, stringResource(R.string.tool_mask), "tool_mask") {
+                        viewModel.openOptionPanel(OptionPanelType.MASK)
+                    }
+                    BottomToolItem(AppIcons.DrawingAndMask.brush, stringResource(R.string.tool_drawing), "tool_drawing") {
+                        viewModel.openOptionPanel(OptionPanelType.DRAWING)
+                    }
+                    BottomToolItem(AppIcons.Editor.layers, stringResource(R.string.tool_shadow), "tool_shadow") {
+                        viewModel.openOptionPanel(OptionPanelType.SHADOW)
                     }
                 }
             }
@@ -1124,18 +727,7 @@ fun EditorScreen(
         // Secondary Overlay Screens (each in its own dedicated file)
         when (state.activeOverlay) {
             OverlayScreen.CURVE_GRAPH -> Unit
-            OverlayScreen.SPEED_GRAPH -> SpeedGraphEditorScreen(
-                state = state.speedGraphEditor,
-                onToggleAddPointMode = { viewModel.toggleSpeedAddPointMode() },
-                onAddPoint = { x, s -> viewModel.addSpeedPoint(x, s) },
-                onMovePoint = { id, x, s -> viewModel.moveSpeedPoint(id, x, s) },
-                onSelectPoint = { viewModel.selectSpeedPoint(it) },
-                onDeleteSelectedPoint = { viewModel.deleteSelectedSpeedPoint() },
-                onSelectPreset = { viewModel.applySpeedPreset(it) },
-                onReset = { viewModel.resetSpeedGraph() },
-                onApply = { viewModel.confirmSpeedGraph() },
-                onBack = { viewModel.closeOverlay() }
-            )
+            OverlayScreen.SPEED_GRAPH -> Unit
             OverlayScreen.ERASER -> EraserMaskScreen(
                 mask = state.draftEraserMask,
                 onUpdateMask = { viewModel.updateDraftEraser(it) },

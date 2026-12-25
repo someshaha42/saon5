@@ -115,11 +115,9 @@ import com.example.features.panels.CanvasBackgroundSurface
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
-import com.example.core.depth.processing.RenderedEffectFrame
 import com.example.core.model.EraserMaskData
 import com.example.core.model.MaskStroke
 import com.example.features.panels.findCanvasReferenceLayer
-import com.example.features.panels.tools.EmbossLayerSourceLoader
 import com.example.ui.theme.BebasNeueFont
 import com.example.ui.theme.InterFont
 import com.example.ui.theme.JetBrainsMonoFont
@@ -168,9 +166,6 @@ fun CanvasPreviewSection(
     draftMask: LayerMaskData? = null,
     onUpdateDraftMask: (LayerMaskData) -> Unit = {},
     draftShadowEffects: LayerShadowBundle? = null,
-    draftEffectTargetLayerId: String? = null,
-    draftEffectPreviewFrame: RenderedEffectFrame? = null,
-    isDraftEffectCleared: Boolean = false,
     draftSpeedTargetLayerId: String? = null,
     draftSpeedMode: ClipSpeedMode? = null,
     draftSpeedMultiplier: Float? = null,
@@ -527,15 +522,6 @@ fun CanvasPreviewSection(
                             val skipForLiveDrawing = activeOptionPanel == OptionPanelType.DRAWING &&
                                 drawingState?.activeDrawingLayerId == layer.id
 
-                            val isEffectPreviewTarget = activeOptionPanel == OptionPanelType.EFFECT &&
-                                layer.id == (draftEffectTargetLayerId ?: selectedLayerId)
-                            val liveEffectOverride = when {
-                                isEffectPreviewTarget && isDraftEffectCleared -> null
-                                isEffectPreviewTarget && draftEffectPreviewFrame != null -> draftEffectPreviewFrame
-                                else -> null
-                            }
-                            val bypassSavedEmboss = isEffectPreviewTarget && isDraftEffectCleared
-
                             if (!skipForLiveDrawing) {
                                 LayerObjectNode(
                                     layer = displayLayer,
@@ -546,8 +532,6 @@ fun CanvasPreviewSection(
                                     mask = effectiveMask,
                                     eraserMask = effectiveEraserMask,
                                     activeEraseStroke = liveEraseForThisLayer,
-                                    embossPreviewFrame = liveEffectOverride,
-                                    bypassSavedEmboss = bypassSavedEmboss,
                                     currentTimeUs = currentTimeUs,
                                     isPlaying = isPlaying,
                                     isCropMode = false,
@@ -868,8 +852,6 @@ private fun LayerObjectNode(
     mask: LayerMaskData = LayerMaskData(),
     eraserMask: EraserMaskData = EraserMaskData(),
     activeEraseStroke: MaskStroke? = null,
-    embossPreviewFrame: RenderedEffectFrame? = null,
-    bypassSavedEmboss: Boolean = false,
     currentTimeUs: Long,
     isPlaying: Boolean,
     isCropMode: Boolean,
@@ -877,72 +859,6 @@ private fun LayerObjectNode(
     onMediaLoaded: () -> Unit = {},
     onTextMeasured: (IntSize) -> Unit
 ) {
-    val context = LocalContext.current
-    val savedUnified = layer.unifiedEffect?.takeIf { it.isActive && !bypassSavedEmboss }
-    val savedEmboss = layer.embossEffect?.takeIf { it.isActive && !bypassSavedEmboss }
-    val savedDepth = layer.depthEffect?.takeIf { it.isActive && !bypassSavedEmboss }
-
-    val (finalKey, previewKey) = remember(
-        layer.id,
-        projectAspectRatio,
-        savedUnified,
-        savedDepth,
-        savedEmboss,
-        layer.mediaUri,
-        layer.useDemoArt,
-        layer.textStyle,
-        layer.drawingData
-    ) {
-        when {
-            savedUnified != null && savedUnified.type != null ->
-                EmbossLayerSourceLoader.buildUnifiedEffectRenderKey(layer, savedUnified, "FINAL", projectAspectRatio) to
-                    EmbossLayerSourceLoader.buildUnifiedEffectRenderKey(layer, savedUnified, "PREVIEW", projectAspectRatio)
-            savedDepth != null && savedDepth.type != null ->
-                EmbossLayerSourceLoader.buildDepthRenderKey(layer, savedDepth, "FINAL", projectAspectRatio) to
-                    EmbossLayerSourceLoader.buildDepthRenderKey(layer, savedDepth, "PREVIEW", projectAspectRatio)
-            savedEmboss != null && savedEmboss.style != null ->
-                EmbossLayerSourceLoader.buildRenderKey(layer, savedEmboss, "FINAL", projectAspectRatio) to
-                    EmbossLayerSourceLoader.buildRenderKey(layer, savedEmboss, "PREVIEW", projectAspectRatio)
-            else -> null to null
-        }
-    }
-
-    val cacheVer = EmbossLayerSourceLoader.cacheVersion
-    val syncCached = remember(finalKey, previewKey, cacheVer) {
-        if (finalKey != null && previewKey != null) {
-            EmbossLayerSourceLoader.getBestCachedRender(finalKey, previewKey)
-        } else {
-            null
-        }
-    }
-    var upgradedFinalFrame by remember(finalKey) { mutableStateOf<RenderedEffectFrame?>(null) }
-
-    LaunchedEffect(finalKey, embossPreviewFrame != null) {
-        if (embossPreviewFrame != null || finalKey == null) return@LaunchedEffect
-        if (syncCached?.second == true) {
-            upgradedFinalFrame = syncCached.first
-            return@LaunchedEffect
-        }
-        EmbossLayerSourceLoader.getCachedRender(finalKey)?.let { cachedFinal ->
-            upgradedFinalFrame = cachedFinal
-            return@LaunchedEffect
-        }
-        val rendered = EmbossLayerSourceLoader.renderSavedEffectWithFallback(
-            context = context,
-            layer = layer,
-            savedUnified = savedUnified,
-            savedDepth = savedDepth,
-            savedEmboss = savedEmboss,
-            finalKey = finalKey,
-            targetAspectRatio = projectAspectRatio
-        )
-        if (rendered != null) {
-            upgradedFinalFrame = rendered
-        }
-    }
-
-    val activeEffectFrame = (embossPreviewFrame ?: upgradedFinalFrame ?: syncCached?.first)
-        ?.takeIf { !it.bitmap.isRecycled }
     val colorFilter = remember(filter) { buildColorMatrixFilter(filter) }
     val colorEraseEffect = remember(eraserMask.enabled, eraserMask.colorEraseArgb, eraserMask.colorEraseTolerance) {
         if (eraserMask.enabled && eraserMask.colorEraseArgb != null) {
@@ -1160,43 +1076,7 @@ private fun LayerObjectNode(
                 },
             contentAlignment = Alignment.Center
         ) {
-            if (activeEffectFrame != null) {
-                val imageBitmap = remember(activeEffectFrame.bitmap) { activeEffectFrame.bitmap.asImageBitmap() }
-                if (activeEffectFrame.hasOutwardPadding) {
-                    val padX = activeEffectFrame.padFracX
-                    val padY = activeEffectFrame.padFracY
-                    Image(
-                        bitmap = imageBitmap,
-                        contentDescription = layer.name,
-                        contentScale = ContentScale.FillBounds,
-                        colorFilter = colorFilter,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .layout { measurable, constraints ->
-                                val baseW = constraints.maxWidth.coerceAtLeast(1)
-                                val baseH = constraints.maxHeight.coerceAtLeast(1)
-                                val expW = (baseW * (1f + 2f * padX)).roundToInt().coerceAtLeast(baseW)
-                                val expH = (baseH * (1f + 2f * padY)).roundToInt().coerceAtLeast(baseH)
-                                val placeable = measurable.measure(Constraints.fixed(expW, expH))
-                                layout(baseW, baseH) {
-                                    placeable.placeRelative(
-                                        x = -((expW - baseW) / 2f).roundToInt(),
-                                        y = -((expH - baseH) / 2f).roundToInt()
-                                    )
-                                }
-                            }
-                    )
-                } else {
-                    val useFitScale = layer.type == LayerType.TEXT || layer.type == LayerType.DRAWING
-                    Image(
-                        bitmap = imageBitmap,
-                        contentDescription = layer.name,
-                        contentScale = if (useFitScale) ContentScale.Fit else ContentScale.Crop,
-                        colorFilter = colorFilter,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-            } else when (layer.type) {
+            when (layer.type) {
                 LayerType.TEXT -> {
                     val ts = layer.textStyle
                     if (ts != null) {

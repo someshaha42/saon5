@@ -174,16 +174,7 @@ object AppComponentRegistry {
             iconGroup = "AppIcons.Media"
         ),
 
-        // --- Graphs & Audio FX ---
-        ComponentDescriptor(
-            id = "graphs_screen",
-            name = "Speed Graph Screen",
-            category = ComponentCategory.GRAPH_AND_AUDIO,
-            sourcePath = "app/src/main/java/com/example/features/graphs/CurveAndSpeedGraphScreens.kt",
-            purpose = "Point-based speed graph editor (inline Bezier curve editing lives in option_panels).",
-            linkedTo = listOf("keyframe_services", "core/service/ClipSpeedCurveService.kt"),
-            iconGroup = "AppIcons.AudioAndSpeed"
-        ),
+        // --- Audio FX ---
         ComponentDescriptor(
             id = "audio_fx_screen",
             name = "Eraser Mask Screen",
@@ -195,23 +186,6 @@ object AppComponentRegistry {
         ),
 
         // --- Core Engines & Services ---
-        ComponentDescriptor(
-            id = "depth_engine",
-            name = "System Canvas Depth Adapter",
-            category = ComponentCategory.CORE_ENGINE,
-            sourcePath = "app/src/main/java/com/example/core/depth/",
-            purpose = "Lightweight Android Canvas/ColorMatrix depth & shadow adapter (custom CPU pixel engines removed).",
-            linkedTo = listOf("android_compat", "core/effects/UnifiedEffectsEngine.kt"),
-            iconGroup = "AppIcons.EffectsAndDepth"
-        ),
-        ComponentDescriptor(
-            id = "emboss_engine",
-            name = "System Canvas Emboss Adapter",
-            category = ComponentCategory.CORE_ENGINE,
-            sourcePath = "app/src/main/java/com/example/core/emboss/",
-            purpose = "Lightweight Android Canvas/ColorMatrix emboss adapter (custom CPU height-map engines removed).",
-            linkedTo = listOf("android_compat", "core/effects/UnifiedEffectsEngine.kt")
-        ),
         ComponentDescriptor(
             id = "keyframe_services",
             name = "Keyframe, Curve & Transform Services",

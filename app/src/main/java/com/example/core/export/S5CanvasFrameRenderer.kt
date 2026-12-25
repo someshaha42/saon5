@@ -21,7 +21,6 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import androidx.core.content.res.ResourcesCompat
 import com.example.R
-import com.example.core.depth.processing.RenderedEffectFrame
 import com.example.core.model.CanvasBackgroundMode
 import com.example.core.model.CanvasExportBackground
 import com.example.core.model.DrawingLayerData
@@ -42,7 +41,6 @@ import com.example.features.drawing.DrawingCanvasEngine
 import com.example.features.editor.LayerEraserMaskRenderer
 import com.example.features.editor.LayerMaskRenderer
 import com.example.features.panels.findCanvasReferenceLayer
-import com.example.features.panels.tools.EmbossLayerSourceLoader
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -81,8 +79,6 @@ internal class S5CanvasFrameRenderer(
     private val insideShadowPaintCache = HashMap<String, Paint>()
     private val borderPaintCache = HashMap<String, Paint>()
     private val strokePaintCache = HashMap<String, Paint>()
-    private val effectFrameCache = HashMap<String, Pair<RenderedEffectFrame, Bitmap>>()
-    private val effectOwnedBitmaps = mutableListOf<Bitmap>()
     private val textBitmapCache = HashMap<String, Bitmap>()
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val layerPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -199,44 +195,7 @@ internal class S5CanvasFrameRenderer(
                 }
             }
 
-            val savedUnified = layer.unifiedEffect?.takeIf { it.isActive && it.type != null }
-            val savedDepth = layer.depthEffect?.takeIf { it.isActive && it.type != null }
-            val savedEmboss = layer.embossEffect?.takeIf { it.isActive && it.style != null }
-            if (savedUnified != null || savedDepth != null || savedEmboss != null) {
-                val (finalKey, previewKey) = when {
-                    savedUnified != null ->
-                        EmbossLayerSourceLoader.buildUnifiedEffectRenderKey(layer, savedUnified, "FINAL", projectAspectRatio) to
-                            EmbossLayerSourceLoader.buildUnifiedEffectRenderKey(layer, savedUnified, "PREVIEW", projectAspectRatio)
-                    savedDepth != null ->
-                        EmbossLayerSourceLoader.buildDepthRenderKey(layer, savedDepth, "FINAL", projectAspectRatio) to
-                            EmbossLayerSourceLoader.buildDepthRenderKey(layer, savedDepth, "PREVIEW", projectAspectRatio)
-                    else ->
-                        EmbossLayerSourceLoader.buildRenderKey(layer, savedEmboss!!, "FINAL", projectAspectRatio) to
-                            EmbossLayerSourceLoader.buildRenderKey(layer, savedEmboss, "PREVIEW", projectAspectRatio)
-                }
-
-                val cachedFrame = EmbossLayerSourceLoader.getBestCachedRender(finalKey, previewKey)?.first
-                    ?: runCatching {
-                        EmbossLayerSourceLoader.renderSavedEffectWithFallback(
-                            context = context,
-                            layer = layer,
-                            savedUnified = savedUnified,
-                            savedDepth = savedDepth,
-                            savedEmboss = savedEmboss,
-                            finalKey = finalKey,
-                            targetAspectRatio = projectAspectRatio
-                        )
-                    }.getOrNull()
-
-                val rawBmp = cachedFrame?.bitmap
-                if (cachedFrame != null && rawBmp != null && !rawBmp.isRecycled) {
-                    val safe = ensureSoftwareBitmap(rawBmp)
-                    if (safe !== rawBmp) effectOwnedBitmaps.add(safe)
-                    effectFrameCache[layer.id] = cachedFrame to safe
-                }
-            }
-
-            if (layer.type == LayerType.TEXT && !effectFrameCache.containsKey(layer.id)) {
+            if (layer.type == LayerType.TEXT) {
                 renderTextLayerToBitmap(layer)?.let { textBitmapCache[layer.id] = it }
             }
         }
@@ -288,8 +247,7 @@ internal class S5CanvasFrameRenderer(
                     fallbackTransform = layer.baseTransform
                 )
             )
-            val hasCachedEffect = effectFrameCache.containsKey(layer.id)
-            val videoFrame = if (layer.type == LayerType.VIDEO && !hasCachedEffect && !layer.mediaUri.isNullOrBlank()) {
+            val videoFrame = if (layer.type == LayerType.VIDEO && !layer.mediaUri.isNullOrBlank()) {
                 val localUs = (remappedUs - layer.startTimeUs).coerceAtLeast(0L)
                 getOrCreateVideoDecoder(layer)?.getFrameAt(localUs)
             } else {
@@ -500,24 +458,6 @@ internal class S5CanvasFrameRenderer(
 
     private fun drawLayerBody(canvas: Canvas, item: PreparedLayerFrame, paint: Paint) {
         val layer = item.layer
-        val effectEntry = effectFrameCache[layer.id]
-        if (effectEntry != null) {
-            val (frame, bmp) = effectEntry
-            if (!bmp.isRecycled) {
-                if (frame.hasOutwardPadding) {
-                    val padX = outW * frame.padFracX
-                    val padY = outH * frame.padFracY
-                    reusableDstRect.set(-padX, -padY, outW + padX, outH + padY)
-                    canvas.drawBitmap(bmp, null, reusableDstRect, paint)
-                } else if (layer.type == LayerType.TEXT || layer.type == LayerType.DRAWING) {
-                    drawBitmapFit(canvas, bmp, outW.toFloat(), outH.toFloat(), paint)
-                } else {
-                    drawBitmapCenterCrop(canvas, bmp, 0f, 0f, outW.toFloat(), outH.toFloat(), paint)
-                }
-                return
-            }
-        }
-
         when (layer.type) {
             LayerType.TEXT -> {
                 val cachedText = textBitmapCache[layer.id]
@@ -754,9 +694,6 @@ internal class S5CanvasFrameRenderer(
         bitmapCache.clear()
         textBitmapCache.values.forEach { if (!it.isRecycled) it.recycle() }
         textBitmapCache.clear()
-        effectOwnedBitmaps.forEach { if (!it.isRecycled) it.recycle() }
-        effectOwnedBitmaps.clear()
-        effectFrameCache.clear()
         colorFilterCache.clear()
         shadowPaintCache.clear()
         insideShadowPaintCache.clear()

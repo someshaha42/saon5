@@ -48,9 +48,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
-import com.example.core.depth.DepthEffectType
-import com.example.core.effects.UnifiedEffectType
-import com.example.core.emboss.EmbossStyle
 import com.example.core.model.BezierControlPoint
 import com.example.core.model.BounceCurveData
 import com.example.core.model.CanvasBackgroundSettings
@@ -80,14 +77,11 @@ import com.example.core.service.KeyframeGraphService
 import com.example.features.editor.S5UiState
 import com.example.features.panels.tools.CurveGraphPanelBody
 import com.example.features.panels.tools.DrawingPanelBody
-import com.example.features.panels.tools.EffectPanelBody
 import com.example.features.panels.tools.FilterPanelBody
 import com.example.features.panels.tools.MaskPanelBody
 import com.example.features.panels.tools.MediaPanelBody
 import com.example.features.panels.tools.ShadowPanelBody
-import com.example.features.panels.tools.SpeedPanelBody
 import com.example.features.panels.tools.TextPanelBody
-import com.example.features.panels.tools.TransformPanelBody
 import com.example.features.panels.tools.VolumePanelBody
 import com.example.ui.theme.InterFont
 import com.example.ui.theme.LocalS5Palette
@@ -149,23 +143,6 @@ fun OptionPanelSection(
     onToggleMaskInvert: () -> Unit = {},
     onUpdateMaskFade: (Float) -> Unit = {},
     onTriggerMaskAutoFit: () -> Unit = {},
-    effectThumbnails: Map<UnifiedEffectType, Bitmap> = emptyMap(),
-    depthEffectThumbnails: Map<DepthEffectType, Bitmap> = emptyMap(),
-    embossEffectThumbnails: Map<EmbossStyle, Bitmap> = emptyMap(),
-    isGeneratingEffectThumbnails: Boolean = false,
-    isProcessingEffectPreview: Boolean = false,
-    isRenderingEffectFinal: Boolean = false,
-    effectErrorMessage: String? = null,
-    onSelectEffectType: (UnifiedEffectType) -> Unit = {},
-    onUpdateEffectIntensity: (Float) -> Unit = {},
-    onUpdateColoredShadowColor: (Long) -> Unit = {},
-    onSelectDepthEffectType: (DepthEffectType) -> Unit = {},
-    onUpdateDepthEffectValue: (Float) -> Unit = {},
-    onUpdateExtrusionColorBlend: (Float) -> Unit = {},
-    onUpdateExtrusionColor: (Long) -> Unit = {},
-    onSelectEmbossStyle: (EmbossStyle) -> Unit = {},
-    onUpdateEmbossDepth: (Float) -> Unit = {},
-    onClearEffect: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val palette = LocalS5Palette.current
@@ -226,12 +203,9 @@ fun OptionPanelSection(
 
         // Body dispatched to each tool's dedicated file — full natural height, scrollable, never squished!
         val isDedicatedCompactCard = panel == OptionPanelType.CURVE_GRAPH ||
-            panel == OptionPanelType.TRANSFORM ||
             panel == OptionPanelType.SHADOW ||
             panel == OptionPanelType.DRAWING ||
-            panel == OptionPanelType.SPEED ||
-            panel == OptionPanelType.MASK ||
-            panel == OptionPanelType.EFFECT
+            panel == OptionPanelType.MASK
 
         if (isDedicatedCompactCard) {
             Box(
@@ -254,18 +228,6 @@ fun OptionPanelSection(
                         onUpdateEffects = onUpdateShadow,
                         onResetActiveEffect = onResetActiveShadow
                     )
-                    OptionPanelType.TRANSFORM -> TransformPanelBody(
-                        transform = state.draftTransform,
-                        activeTab = state.transformTab,
-                        moveAxis = state.transformMoveAxis,
-                        rotationAxis = state.transformRotationAxis,
-                        isScaleLinked = state.isTransformScaleLinked,
-                        onSelectTab = onSelectTransformTab,
-                        onSelectMoveAxis = onSelectTransformMoveAxis,
-                        onSelectRotationAxis = onSelectTransformRotationAxis,
-                        onToggleScaleLinked = onToggleTransformScaleLinked,
-                        onUpdateTransform = onUpdateDraftTransform
-                    )
                     OptionPanelType.CURVE_GRAPH -> CurveGraphPanelBody(
                         state = state.graphEditor,
                         onSelectTab = onSelectGraphTab,
@@ -278,24 +240,6 @@ fun OptionPanelSection(
                         onMoveCustomPoint = onMoveGraphCustomPoint,
                         onBeginGraphEdit = onBeginGraphEdit
                     )
-                    OptionPanelType.SPEED -> SpeedPanelBody(
-                        speed = state.draftSpeed,
-                        keepPitch = state.draftKeepPitch,
-                        pitch = state.draftPitch,
-                        speedMode = state.draftSpeedMode,
-                        curveCategory = state.draftSpeedCurveCategory,
-                        speedCurve = state.draftSpeedCurve,
-                        activeSpeedPreset = state.draftSpeedActivePreset,
-                        savedSpeedCurves = state.draftSavedSpeedCurves,
-                        originalDurationSec = state.draftSpeedBaseDurationUs.coerceAtLeast(50_000L).toDouble() / 1_000_000.0,
-                        onUpdate = onUpdateSpeed,
-                        onSelectMode = onSelectSpeedMode,
-                        onSelectCurveCategory = onSelectSpeedCurveCategory,
-                        onUpdateSpeedCurve = onUpdateSpeedCurve,
-                        onSelectSpeedPreset = onSelectSpeedPreset,
-                        onResetActiveSpeedPreset = onResetActiveSpeedPreset,
-                        onBeginCurveEdit = onBeginSpeedCurveEdit
-                    )
                     OptionPanelType.MASK -> MaskPanelBody(
                         mask = state.draftMask,
                         isAutoFitting = state.isMaskAutoFitting,
@@ -307,35 +251,6 @@ fun OptionPanelSection(
                         onCancel = onCancel,
                         onApply = onApply
                     )
-                    OptionPanelType.EFFECT -> {
-                        val targetLayer = state.draftEffectTargetLayerId?.let { id ->
-                            state.activeProject?.layers?.firstOrNull { it.id == id }
-                        } ?: state.selectedLayer
-                        EffectPanelBody(
-                            draftUnifiedEffect = state.draftUnifiedEffect,
-                            savedUnifiedEffect = targetLayer?.unifiedEffect,
-                            draftDepthEffect = state.draftDepthEffect,
-                            savedDepthEffect = targetLayer?.depthEffect,
-                            draftEmbossEffect = state.draftEffect,
-                            savedEmbossEffect = targetLayer?.embossEffect,
-                            isShowingSettings = state.isEffectSettingsOpen,
-                            unifiedThumbnails = effectThumbnails,
-                            depthThumbnails = depthEffectThumbnails,
-                            embossThumbnails = embossEffectThumbnails,
-                            isGeneratingThumbnails = isGeneratingEffectThumbnails,
-                            errorMessage = effectErrorMessage,
-                            onSelectUnifiedEffect = onSelectEffectType,
-                            onUnifiedIntensityChange = onUpdateEffectIntensity,
-                            onColoredShadowColorChange = onUpdateColoredShadowColor,
-                            onSelectDepthEffect = onSelectDepthEffectType,
-                            onDepthValueChange = onUpdateDepthEffectValue,
-                            onExtrusionColorBlendChange = onUpdateExtrusionColorBlend,
-                            onExtrusionColorChange = onUpdateExtrusionColor,
-                            onSelectEmbossStyle = onSelectEmbossStyle,
-                            onEmbossDepthChange = onUpdateEmbossDepth,
-                            onClearEffect = onClearEffect
-                        )
-                    }
                     else -> Unit
                 }
             }
