@@ -67,7 +67,7 @@ object ExportCacheStore {
             exportConfig = project.exportConfig,
             keyframeTracks = project.keyframeTracks.toSortedMap()
         )
-        val payload = "${json.encodeToString(canonical)}|framescope_canvas_export_v3"
+        val payload = "${json.encodeToString(canonical)}|framescope_canvas_export_v4"
         val digest = MessageDigest.getInstance("SHA-256").digest(payload.toByteArray(Charsets.UTF_8))
         return digest.joinToString("") { "%02x".format(it) }
     }

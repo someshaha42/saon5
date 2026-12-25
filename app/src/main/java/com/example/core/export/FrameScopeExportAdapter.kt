@@ -35,6 +35,11 @@ import kotlin.math.roundToInt
 internal object FrameScopeExportAdapter {
 
     private const val GALLERY_ALBUM = "S5Editor"
+    private const val FIXED_EXPORT_FPS = 30
+    private const val FIXED_EXPORT_SHORT_SIDE_PX = 720
+    private const val FIXED_EXPORT_BITRATE_BPS = 7_500_000
+    private const val MAX_EXPORT_DURATION_US = 5L * 60L * 1_000_000L // 5 minutes (silent crop at export)
+    private const val MAX_SAFE_LONG_SIDE_PX = 2160
 
     private data class SourceMediaSpecs(
         val displayWidth: Int,
@@ -77,19 +82,15 @@ internal object FrameScopeExportAdapter {
             inspectSourceMedia(context, Uri.parse(it))
         }
 
-        val (outW, outH) = resolveCanvasOutputDimensions(
-            project = effectiveProject,
-            sourceSpecs = videoSpecs,
-            previewFrameWidthPx = previewFrameWidthPx,
-            previewFrameHeightPx = previewFrameHeightPx
-        )
+        val (outW, outH) = resolveCanvasOutputDimensions(project = effectiveProject)
 
-        val fps = (videoSpecs?.fps ?: 30).coerceIn(1, 60)
+        val fps = FIXED_EXPORT_FPS
         val visibleLayersEndUs = effectiveProject.layers
             .filter { !it.isHidden }
             .maxOfOrNull { it.endTimeUs }
-        val durationUs = (visibleLayersEndUs ?: effectiveProject.endingPointUs).coerceAtLeast(1_000_000L)
-        val targetBitrateBps = resolveTargetBitrateBps(videoSpecs, outW, outH, fps)
+        val durationUs = (visibleLayersEndUs ?: effectiveProject.endingPointUs)
+            .coerceIn(1_000_000L, MAX_EXPORT_DURATION_US)
+        val targetBitrateBps = FIXED_EXPORT_BITRATE_BPS
 
         val audioLayer = effectiveProject.layers
             .filter {
@@ -175,7 +176,7 @@ internal object FrameScopeExportAdapter {
                         ?: if (outFile.exists()) Uri.fromFile(outFile) else null
                     val sizeBytes = resolveOutputSizeBytes(context, uri, outFile)
                     val durationLabel = ProjectMediaExporter.formatDuration(durationUs)
-                    val specSummary = "$outW × $outH · $fps FPS · MP4 · FrameScope"
+                    val specSummary = "$outW × $outH · $fps FPS · 7.5 Mbps · MP4 · FrameScope"
                     val galleryFolder = "${Environment.DIRECTORY_MOVIES}/$GALLERY_ALBUM"
 
                     if (uri != null) {
@@ -216,35 +217,16 @@ internal object FrameScopeExportAdapter {
         }
     }
 
-    private fun resolveCanvasOutputDimensions(
-        project: EditorProject,
-        sourceSpecs: SourceMediaSpecs?,
-        previewFrameWidthPx: Int,
-        previewFrameHeightPx: Int
-    ): Pair<Int, Int> {
+    private fun resolveCanvasOutputDimensions(project: EditorProject): Pair<Int, Int> {
         val ratio = project.resolvedAspectRatio().coerceIn(0.3f, 3.0f)
 
-        val (rawW, rawH) = if (project.aspectRatio == AspectRatioPreset.CUSTOM &&
-            project.customAspectWidth >= 64 && project.customAspectHeight >= 64
-        ) {
-            // Preserve the user's exact custom canvas resolution (capped safely for mobile encoders).
-            val cw = project.customAspectWidth.toFloat()
-            val ch = project.customAspectHeight.toFloat()
-            val longest = max(cw, ch)
-            val scale = if (longest > 2160f) 2160f / longest else 1f
-            (cw * scale) to (ch * scale)
+        // Fixed 720p short side while preserving the project's exact canvas aspect ratio.
+        val (rawW, rawH) = if (ratio >= 1f) {
+            val w = (FIXED_EXPORT_SHORT_SIDE_PX * ratio).coerceAtMost(MAX_SAFE_LONG_SIDE_PX.toFloat())
+            w to (w / ratio)
         } else {
-            // Preserve source video's native long-side resolution (or 1080p for non-video canvases)
-            // mapped strictly to the project's exact canvas aspect ratio.
-            val srcLong = sourceSpecs?.let { max(it.displayWidth, it.displayHeight) }
-                ?: max(previewFrameWidthPx, previewFrameHeightPx).takeIf { it >= 720 }
-                ?: 1080
-            val targetLong = srcLong.coerceIn(720, 1920).toFloat()
-            if (ratio >= 1f) {
-                targetLong to (targetLong / ratio)
-            } else {
-                (targetLong * ratio) to targetLong
-            }
+            val h = (FIXED_EXPORT_SHORT_SIDE_PX / ratio).coerceAtMost(MAX_SAFE_LONG_SIDE_PX.toFloat())
+            (h * ratio) to h
         }
 
         val evenW = ((rawW.roundToInt().coerceAtLeast(64)) + 1) and 1.inv()
@@ -326,19 +308,6 @@ internal object FrameScopeExportAdapter {
         )
     }
 
-    private fun resolveTargetBitrateBps(
-        sourceSpecs: SourceMediaSpecs?,
-        outW: Int,
-        outH: Int,
-        fps: Int
-    ): Int {
-        val srcBitrate = sourceSpecs?.bitrateBps
-        if (srcBitrate != null && srcBitrate > 0L) {
-            return srcBitrate.coerceIn(500_000L, 40_000_000L).toInt()
-        }
-        val estimated = (outW.toLong() * outH.toLong() * max(1, fps) * 0.14).roundToInt()
-        return estimated.coerceIn(500_000, 40_000_000)
-    }
 
     private fun resolveOutputSizeBytes(context: Context, uri: Uri?, file: File): Long {
         if (file.exists() && file.length() > 0L) return file.length()

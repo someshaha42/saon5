@@ -165,8 +165,8 @@ object AppExportManager {
                     val entry = ExportHistoryEntry(
                         id = UUID.randomUUID().toString(),
                         projectName = project.name,
-                        resolution = cfg.resolutionLabel,
-                        fps = cfg.frameRate,
+                        resolution = "720p",
+                        fps = 30,
                         format = fmt.historyFormat,
                         exportedAtMillis = System.currentTimeMillis(),
                         sizeMb = result.sizeMb,
