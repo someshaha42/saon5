@@ -43,7 +43,6 @@ class ProjectRepository(private val context: Context) {
         runCatching {
             val parsed = json.decodeFromString<List<EditorProject>>(projectsFile.readText())
             parsed.ifEmpty { createStarterProjects() }
-                .map { it.copy(exportConfig = it.exportConfig.normalizedAudio()) }
         }.getOrElse { createStarterProjects() }
     }
 

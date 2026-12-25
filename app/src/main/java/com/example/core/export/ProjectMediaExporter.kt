@@ -202,11 +202,27 @@ object ProjectMediaExporter {
         previewFrameHeightPx: Int,
         fallbackPreviewBitmap: Bitmap?,
         onProgress: (ExportProgressUpdate) -> Unit
+    ): ExportOutputResult = FrameScopeExportAdapter.exportProject(
+        context = context,
+        project = project,
+        previewFrameWidthPx = previewFrameWidthPx,
+        previewFrameHeightPx = previewFrameHeightPx,
+        fallbackPreviewBitmap = fallbackPreviewBitmap,
+        onProgress = onProgress
+    )
+
+    private suspend fun legacyExportMp4VideoUnused(
+        context: Context,
+        project: EditorProject,
+        previewFrameWidthPx: Int,
+        previewFrameHeightPx: Int,
+        fallbackPreviewBitmap: Bitmap?,
+        onProgress: (ExportProgressUpdate) -> Unit
     ): ExportOutputResult = withContext(Dispatchers.Default) {
         currentCoroutineContext().ensureActive()
-        val config = project.exportConfig.normalizedAudio()
+        val config = project.exportConfig
         val (outW, outH) = resolveExportDimensions(project.resolvedAspectRatio(), config)
-        val fps = ProjectExportConfig.DEFAULT_FRAME_RATE // Locked: 25 FPS only
+        val fps = config.frameRate.coerceAtLeast(1)
         val bitrateBps = (config.videoBitrateMbps * 1_000_000f).roundToInt().coerceIn(500_000, 40_000_000)
         // Strictly maintain Stereo (2 Channels: L/R) at 44,100 Hz (44 kHz), 96 kbps, hardware audio codecs only
         val targetChannels = 2

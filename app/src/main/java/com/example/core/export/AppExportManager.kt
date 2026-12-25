@@ -105,7 +105,7 @@ object AppExportManager {
             }
 
             val fmt = ExportFormatOption.MP4
-            val cfg = project.exportConfig.normalizedAudio()
+            val cfg = project.exportConfig
             val startedAt = System.currentTimeMillis()
 
             _state.value = AppExportSnapshot(

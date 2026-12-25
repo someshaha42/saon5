@@ -380,7 +380,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updateCreateProjectConfig(config: ProjectExportConfig) {
-        _uiState.update { it.copy(createProjectConfig = ProjectExportConfig.fixed()) }
+        _uiState.update { it.copy(createProjectConfig = config) }
     }
 
     fun setCreateProjectAspectRatio(preset: AspectRatioPreset) {
@@ -544,7 +544,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updateProjectExportConfig(config: ProjectExportConfig) {
-        updateActiveProject(pushUndo = false) { it.copy(exportConfig = ProjectExportConfig.fixed()) }
+        updateActiveProject(pushUndo = false) { it.copy(exportConfig = config) }
     }
 
     fun updateProjectCanvasBackground(background: CanvasBackgroundSettings) {

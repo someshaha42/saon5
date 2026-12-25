@@ -68,18 +68,7 @@ data class ProjectExportConfig(
     val audioBitrateLabel: String get() = "$audioBitrateKbps kbps"
     val sampleRateLabel: String get() = "$sampleRateKhz kHz"
 
-    fun normalizedAudio(): ProjectExportConfig = copy(
-        frameRate = DEFAULT_FRAME_RATE,
-        keyframeIntervalSec = DEFAULT_KEYFRAME_INTERVAL_SEC,
-        bitrateMode = DEFAULT_BITRATE_MODE,
-        colorDepth = DEFAULT_COLOR_DEPTH,
-        colorStandard = DEFAULT_COLOR_STANDARD,
-        colorRange = DEFAULT_COLOR_RANGE,
-        chromaSubsampling = DEFAULT_CHROMA_SUBSAMPLING,
-        audioBitrateKbps = DEFAULT_AUDIO_BITRATE_KBPS,
-        sampleRateKhz = DEFAULT_SAMPLE_RATE_KHZ,
-        audioChannels = DEFAULT_AUDIO_CHANNELS
-    )
+    fun normalizedAudio(): ProjectExportConfig = this
 
     companion object {
         const val DEFAULT_WIDTH_PX = 1280
