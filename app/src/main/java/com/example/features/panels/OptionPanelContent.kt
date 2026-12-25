@@ -1,0 +1,437 @@
+package com.example.features.panels
+
+import android.graphics.Bitmap
+import android.net.Uri
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.systemGestureExclusion
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.R
+import com.example.core.depth.DepthEffectType
+import com.example.core.effects.UnifiedEffectType
+import com.example.core.emboss.EmbossStyle
+import com.example.core.model.BezierControlPoint
+import com.example.core.model.BounceCurveData
+import com.example.core.model.CanvasBackgroundSettings
+import com.example.core.model.CanvasBackgroundTarget
+import com.example.core.model.ClipSpeedCurveData
+import com.example.core.model.ClipSpeedMode
+import com.example.core.model.ClipSpeedPreset
+import com.example.core.model.CropSettings
+import com.example.core.model.DrawingEditorState
+import com.example.core.model.FilterSettings
+import com.example.core.model.KeyframeGraphTab
+import com.example.core.model.LayerShadowBundle
+import com.example.core.model.LayerType
+import com.example.core.model.LayerMaskData
+import com.example.core.model.LayerMaskShape
+import com.example.core.model.LineCurveData
+import com.example.core.model.OptionPanelType
+import com.example.core.model.ShadowToolTab
+import com.example.core.model.SpeedCurveCategory
+import com.example.core.model.StepCurveData
+import com.example.core.model.TextStyleSettings
+import com.example.core.model.TransformMoveAxis
+import com.example.core.model.TransformRotationAxis
+import com.example.core.model.TransformState
+import com.example.core.model.TransformToolTab
+import com.example.core.service.KeyframeGraphService
+import com.example.features.editor.S5UiState
+import com.example.features.panels.tools.CurveGraphPanelBody
+import com.example.features.panels.tools.DrawingPanelBody
+import com.example.features.panels.tools.EffectPanelBody
+import com.example.features.panels.tools.FilterPanelBody
+import com.example.features.panels.tools.MaskPanelBody
+import com.example.features.panels.tools.MediaPanelBody
+import com.example.features.panels.tools.ShadowPanelBody
+import com.example.features.panels.tools.SpeedPanelBody
+import com.example.features.panels.tools.TextPanelBody
+import com.example.features.panels.tools.TransformPanelBody
+import com.example.features.panels.tools.VolumePanelBody
+import com.example.ui.theme.InterFont
+import com.example.ui.theme.LocalS5Palette
+
+/**
+ * Option Panel Mode router with strict header row:
+ * Left [X] Cancel, Center Tool Name, Right [✓] Apply.
+ * Each tool's implementation lives in its own dedicated file under features/panels/tools/.
+ */
+@Composable
+fun OptionPanelSection(
+    panel: OptionPanelType,
+    state: S5UiState,
+    onCancel: () -> Unit,
+    onApply: () -> Unit,
+    onSelectShadowTab: (ShadowToolTab) -> Unit = {},
+    onUpdateShadow: (LayerShadowBundle) -> Unit = {},
+    onResetActiveShadow: () -> Unit = {},
+    onUpdateFade: (Float, Float) -> Unit,
+    onUpdateFilter: (FilterSettings) -> Unit,
+    onUpdateCrop: (CropSettings) -> Unit,
+    onUpdateText: (TextStyleSettings) -> Unit,
+    onUpdateVolume: (Float) -> Unit,
+    onUpdateSpeed: (Float, Boolean, Float) -> Unit,
+    onSelectSpeedMode: (ClipSpeedMode) -> Unit = {},
+    onSelectSpeedCurveCategory: (SpeedCurveCategory) -> Unit = {},
+    onUpdateSpeedCurve: (ClipSpeedCurveData) -> Unit = {},
+    onSelectSpeedPreset: (ClipSpeedPreset) -> Unit = {},
+    onResetActiveSpeedPreset: () -> Unit = {},
+    onBeginSpeedCurveEdit: () -> Unit = {},
+    onUpdateCanvasBackground: (CanvasBackgroundSettings) -> Unit,
+    onSelectBackgroundTarget: (CanvasBackgroundTarget) -> Unit,
+    onToggleEyedropper: () -> Unit,
+    onAddMediaUri: (Uri?, Boolean, String, Boolean) -> Unit,
+    onFlipSelected: () -> Unit,
+    onSelectGraphTab: (KeyframeGraphTab) -> Unit = {},
+    onUpdateBezierHandles: (BezierControlPoint, BezierControlPoint) -> Unit = { _, _ -> },
+    onUpdateBounceCurve: (BounceCurveData) -> Unit = {},
+    onUpdateStepCurve: (StepCurveData) -> Unit = {},
+    onUpdateLineCurve: (LineCurveData) -> Unit = {},
+    onUpdatePresetStyleCurve: (KeyframeGraphTab, BezierControlPoint) -> Unit = { _, _ -> },
+    onUpdateGraphPlayheadX: (Float) -> Unit = {},
+    onResetCurveGraph: () -> Unit = {},
+    onToggleGraphKeyframePoint: () -> Unit = {},
+    onMoveGraphCustomPoint: (String, Float, Float) -> Unit = { _, _, _ -> },
+    onBeginGraphEdit: () -> Unit = {},
+    onSelectTransformTab: (TransformToolTab) -> Unit = {},
+    onSelectTransformMoveAxis: (TransformMoveAxis) -> Unit = {},
+    onSelectTransformRotationAxis: (TransformRotationAxis) -> Unit = {},
+    onToggleTransformScaleLinked: () -> Unit = {},
+    onUpdateDraftTransform: (TransformState) -> Unit = {},
+    onResetActiveTransform: () -> Unit = {},
+    onUpdateDrawingState: (DrawingEditorState) -> Unit = {},
+    onDrawingUndo: () -> Unit = {},
+    onDrawingRedo: () -> Unit = {},
+    onDrawingClear: () -> Unit = {},
+    onDrawingCutToNewLayer: () -> Unit = {},
+    onSelectMaskShape: (LayerMaskShape) -> Unit = {},
+    onToggleMaskInvert: () -> Unit = {},
+    onUpdateMaskFade: (Float) -> Unit = {},
+    onTriggerMaskAutoFit: () -> Unit = {},
+    effectThumbnails: Map<UnifiedEffectType, Bitmap> = emptyMap(),
+    depthEffectThumbnails: Map<DepthEffectType, Bitmap> = emptyMap(),
+    embossEffectThumbnails: Map<EmbossStyle, Bitmap> = emptyMap(),
+    isGeneratingEffectThumbnails: Boolean = false,
+    isProcessingEffectPreview: Boolean = false,
+    isRenderingEffectFinal: Boolean = false,
+    effectErrorMessage: String? = null,
+    onSelectEffectType: (UnifiedEffectType) -> Unit = {},
+    onUpdateEffectIntensity: (Float) -> Unit = {},
+    onUpdateColoredShadowColor: (Long) -> Unit = {},
+    onSelectDepthEffectType: (DepthEffectType) -> Unit = {},
+    onUpdateDepthEffectValue: (Float) -> Unit = {},
+    onUpdateExtrusionColorBlend: (Float) -> Unit = {},
+    onUpdateExtrusionColor: (Long) -> Unit = {},
+    onSelectEmbossStyle: (EmbossStyle) -> Unit = {},
+    onUpdateEmbossDepth: (Float) -> Unit = {},
+    onClearEffect: () -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalS5Palette.current
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(palette.backgroundBrush)
+    ) {
+        // ZERO wasted [ X | Title | ✓ ] header bar — Undo/Redo runs through the main Control Bar,
+        // and the flush top Minus (—) bar handles panel resize & collapse/commit uniformly.
+        if (panel == OptionPanelType.CANVAS_BACKGROUND) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp, bottom = 4.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val tabs = listOf(
+                        CanvasBackgroundTarget.BACKGROUND to "Background",
+                        CanvasBackgroundTarget.CURRENT_LAYER to "Current Layer"
+                    )
+                    tabs.forEach { (target, label) ->
+                        val isSelected = state.canvasBackgroundTarget == target
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (isSelected) palette.accentBlueSurface else Color.Transparent)
+                                .clickable { onSelectBackgroundTarget(target) }
+                                .padding(horizontal = 14.dp, vertical = 8.dp)
+                                .testTag(
+                                    if (target == CanvasBackgroundTarget.BACKGROUND) {
+                                        "canvas_bg_tab_background"
+                                    } else {
+                                        "canvas_bg_tab_current_layer"
+                                    }
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (isSelected) palette.accentBlue else palette.textSecondary,
+                                fontFamily = InterFont,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                fontSize = 13.sp,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Body dispatched to each tool's dedicated file — full natural height, scrollable, never squished!
+        val isDedicatedCompactCard = panel == OptionPanelType.CURVE_GRAPH ||
+            panel == OptionPanelType.TRANSFORM ||
+            panel == OptionPanelType.SHADOW ||
+            panel == OptionPanelType.DRAWING ||
+            panel == OptionPanelType.SPEED ||
+            panel == OptionPanelType.MASK ||
+            panel == OptionPanelType.EFFECT
+
+        if (isDedicatedCompactCard) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            ) {
+                when (panel) {
+                    OptionPanelType.DRAWING -> DrawingPanelBody(
+                        drawingState = state.drawingEditor,
+                        onUpdateState = onUpdateDrawingState,
+                        onUndo = onDrawingUndo,
+                        onRedo = onDrawingRedo,
+                        onCutSelectionToNewLayer = onDrawingCutToNewLayer
+                    )
+                    OptionPanelType.SHADOW -> ShadowPanelBody(
+                        effects = state.draftShadow,
+                        activeTab = state.shadowTab,
+                        onSelectTab = onSelectShadowTab,
+                        onUpdateEffects = onUpdateShadow,
+                        onResetActiveEffect = onResetActiveShadow
+                    )
+                    OptionPanelType.TRANSFORM -> TransformPanelBody(
+                        transform = state.draftTransform,
+                        activeTab = state.transformTab,
+                        moveAxis = state.transformMoveAxis,
+                        rotationAxis = state.transformRotationAxis,
+                        isScaleLinked = state.isTransformScaleLinked,
+                        onSelectTab = onSelectTransformTab,
+                        onSelectMoveAxis = onSelectTransformMoveAxis,
+                        onSelectRotationAxis = onSelectTransformRotationAxis,
+                        onToggleScaleLinked = onToggleTransformScaleLinked,
+                        onUpdateTransform = onUpdateDraftTransform
+                    )
+                    OptionPanelType.CURVE_GRAPH -> CurveGraphPanelBody(
+                        state = state.graphEditor,
+                        onSelectTab = onSelectGraphTab,
+                        onUpdateBezierHandles = onUpdateBezierHandles,
+                        onUpdateBounce = onUpdateBounceCurve,
+                        onUpdateStep = onUpdateStepCurve,
+                        onUpdateLine = onUpdateLineCurve,
+                        onUpdatePresetStyle = onUpdatePresetStyleCurve,
+                        onUpdatePlayheadX = onUpdateGraphPlayheadX,
+                        onMoveCustomPoint = onMoveGraphCustomPoint,
+                        onBeginGraphEdit = onBeginGraphEdit
+                    )
+                    OptionPanelType.SPEED -> SpeedPanelBody(
+                        speed = state.draftSpeed,
+                        keepPitch = state.draftKeepPitch,
+                        pitch = state.draftPitch,
+                        speedMode = state.draftSpeedMode,
+                        curveCategory = state.draftSpeedCurveCategory,
+                        speedCurve = state.draftSpeedCurve,
+                        activeSpeedPreset = state.draftSpeedActivePreset,
+                        savedSpeedCurves = state.draftSavedSpeedCurves,
+                        originalDurationSec = state.draftSpeedBaseDurationUs.coerceAtLeast(50_000L).toDouble() / 1_000_000.0,
+                        onUpdate = onUpdateSpeed,
+                        onSelectMode = onSelectSpeedMode,
+                        onSelectCurveCategory = onSelectSpeedCurveCategory,
+                        onUpdateSpeedCurve = onUpdateSpeedCurve,
+                        onSelectSpeedPreset = onSelectSpeedPreset,
+                        onResetActiveSpeedPreset = onResetActiveSpeedPreset,
+                        onBeginCurveEdit = onBeginSpeedCurveEdit
+                    )
+                    OptionPanelType.MASK -> MaskPanelBody(
+                        mask = state.draftMask,
+                        isAutoFitting = state.isMaskAutoFitting,
+                        autoFitMessage = state.maskAutoFitMessage,
+                        onSelectShape = onSelectMaskShape,
+                        onToggleInvert = onToggleMaskInvert,
+                        onUpdateFade = onUpdateMaskFade,
+                        onTriggerAutoFit = onTriggerMaskAutoFit,
+                        onCancel = onCancel,
+                        onApply = onApply
+                    )
+                    OptionPanelType.EFFECT -> {
+                        val targetLayer = state.draftEffectTargetLayerId?.let { id ->
+                            state.activeProject?.layers?.firstOrNull { it.id == id }
+                        } ?: state.selectedLayer
+                        EffectPanelBody(
+                            draftUnifiedEffect = state.draftUnifiedEffect,
+                            savedUnifiedEffect = targetLayer?.unifiedEffect,
+                            draftDepthEffect = state.draftDepthEffect,
+                            savedDepthEffect = targetLayer?.depthEffect,
+                            draftEmbossEffect = state.draftEffect,
+                            savedEmbossEffect = targetLayer?.embossEffect,
+                            isShowingSettings = state.isEffectSettingsOpen,
+                            unifiedThumbnails = effectThumbnails,
+                            depthThumbnails = depthEffectThumbnails,
+                            embossThumbnails = embossEffectThumbnails,
+                            isGeneratingThumbnails = isGeneratingEffectThumbnails,
+                            errorMessage = effectErrorMessage,
+                            onSelectUnifiedEffect = onSelectEffectType,
+                            onUnifiedIntensityChange = onUpdateEffectIntensity,
+                            onColoredShadowColorChange = onUpdateColoredShadowColor,
+                            onSelectDepthEffect = onSelectDepthEffectType,
+                            onDepthValueChange = onUpdateDepthEffectValue,
+                            onExtrusionColorBlendChange = onUpdateExtrusionColorBlend,
+                            onExtrusionColorChange = onUpdateExtrusionColor,
+                            onSelectEmbossStyle = onSelectEmbossStyle,
+                            onEmbossDepthChange = onUpdateEmbossDepth,
+                            onClearEffect = onClearEffect
+                        )
+                    }
+                    else -> Unit
+                }
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .background(palette.cardSurface)
+                    .systemGestureExclusion(),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 520.dp)
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                ) {
+                        when (panel) {
+                            OptionPanelType.MEDIA -> MediaPanelBody(onAddMediaUri = onAddMediaUri)
+                            OptionPanelType.TEXT -> TextPanelBody(
+                                style = state.draftText,
+                                focusTrigger = state.focusTextInputTrigger,
+                                onUpdate = onUpdateText
+                            )
+                            OptionPanelType.FILTER -> FilterPanelBody(filter = state.draftFilter, onUpdate = onUpdateFilter)
+                            OptionPanelType.VOLUME -> VolumePanelBody(
+                                volume = state.draftVolume,
+                                fadeIn = state.draftFadeIn,
+                                fadeOut = state.draftFadeOut,
+                                onVolumeChange = onUpdateVolume,
+                                onFadeChange = onUpdateFade
+                            )
+                            OptionPanelType.CANVAS_BACKGROUND -> {
+                                val isLayerTab = state.canvasBackgroundTarget == CanvasBackgroundTarget.CURRENT_LAYER
+                                val allLayers = state.activeProject?.layers.orEmpty()
+                                val targetLayer = state.draftBackgroundTargetLayerId?.let { id ->
+                                    allLayers.firstOrNull { it.id == id }
+                                }
+                                CanvasBackgroundPanelBody(
+                                    background = if (isLayerTab) state.draftLayerBackground else state.draftCanvasBackground,
+                                    referenceLayer = if (isLayerTab) targetLayer else findCanvasReferenceLayer(allLayers),
+                                    isEyedropperActive = state.isEyedropperActive,
+                                    onToggleEyedropper = onToggleEyedropper,
+                                    onUpdate = onUpdateCanvasBackground,
+                                    emptyTargetHint = if (isLayerTab && targetLayer == null) {
+                                        "No visible layer at the current playhead."
+                                    } else null
+                                )
+                            }
+                            else -> Unit
+                        }
+                    }
+                }
+        }
+    }
+}
+
+/**
+ * Outlined circle with a `+` or `-` badge at the upper-right, matching the graph header keyframe icon.
+ */
+@Composable
+private fun GraphKeyframeToggleIcon(
+    isRemove: Boolean,
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val stroke = 2.dp.toPx()
+        val circleRadius = size.minDimension * 0.30f
+        val circleCenter = Offset(size.width * 0.42f, size.height * 0.58f)
+        drawCircle(
+            color = tint,
+            radius = circleRadius,
+            center = circleCenter,
+            style = Stroke(width = stroke)
+        )
+
+        val badgeCenter = Offset(size.width * 0.78f, size.height * 0.24f)
+        val arm = size.minDimension * 0.14f
+        drawLine(
+            color = tint,
+            start = Offset(badgeCenter.x - arm, badgeCenter.y),
+            end = Offset(badgeCenter.x + arm, badgeCenter.y),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round
+        )
+        if (!isRemove) {
+            drawLine(
+                color = tint,
+                start = Offset(badgeCenter.x, badgeCenter.y - arm),
+                end = Offset(badgeCenter.x, badgeCenter.y + arm),
+                strokeWidth = stroke,
+                cap = StrokeCap.Round
+            )
+        }
+    }
+}
