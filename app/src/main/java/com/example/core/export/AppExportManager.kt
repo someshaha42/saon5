@@ -162,12 +162,13 @@ object AppExportManager {
                         CanvasExportBackground.BLUR -> "Blur"
                         CanvasExportBackground.IMAGE -> "Image"
                     }
+                    val resLabel = "${minOf(cfg.widthPx, cfg.heightPx)}p"
                     val entry = ExportHistoryEntry(
                         id = UUID.randomUUID().toString(),
                         projectName = project.name,
-                        resolution = "720p",
-                        fps = 30,
-                        format = fmt.historyFormat,
+                        resolution = resLabel,
+                        fps = cfg.frameRate,
+                        format = "${fmt.historyFormat} (${cfg.codecShortLabel})",
                         exportedAtMillis = System.currentTimeMillis(),
                         sizeMb = result.sizeMb,
                         backgroundMode = bgLabel

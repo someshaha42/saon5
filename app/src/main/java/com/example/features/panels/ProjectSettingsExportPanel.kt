@@ -90,6 +90,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.core.export.ExportState
+import com.example.core.export.GlEs32ExportBridge
 import com.example.core.export.ProjectMediaExporter
 import com.example.core.model.AspectRatioPreset
 import com.example.core.model.CanvasBackgroundMode
@@ -319,6 +320,7 @@ fun ProjectSettingsExportPanel(
                     is ExportState.Running -> {
                         ExportProcessingScreen(
                             state = currentState,
+                            codecLabel = config.codecShortLabel,
                             onCancel = onCancelExport
                         )
                     }
@@ -587,6 +589,20 @@ private fun SettingsAndExportSetupContent(
                     }
                 }
 
+                if (mode == ProjectPanelMode.EDITOR_EXPORT) {
+                    var hardwareStatus by remember {
+                        mutableStateOf<GlEs32ExportBridge.HardwareStatus?>(null)
+                    }
+                    LaunchedEffect(Unit) {
+                        hardwareStatus = GlEs32ExportBridge.probeHardwareStatus()
+                    }
+                    GpuExportEngineCard(
+                        config = config,
+                        hardwareStatus = hardwareStatus,
+                        onUpdateConfig = onUpdateConfig
+                    )
+                }
+
                 Spacer(Modifier.height(6.dp))
             }
         }
@@ -635,7 +651,7 @@ private fun SettingsAndExportSetupContent(
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "Export MP4",
+                                text = "Export MP4 · ${config.codecShortLabel}",
                                 fontFamily = InterFont,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 15.sp,
@@ -674,6 +690,7 @@ private fun SettingsAndExportSetupContent(
 @Composable
 private fun ExportProcessingScreen(
     state: ExportState.Running,
+    codecLabel: String = "H.264",
     onCancel: () -> Unit
 ) {
     val animatedProgress by animateFloatAsState(
@@ -705,7 +722,7 @@ private fun ExportProcessingScreen(
             modifier = Modifier.border(1.dp, CardBorder, RoundedCornerShape(50))
         ) {
             Text(
-                text = "MP4 · H.264 VIDEO",
+                text = "MP4 · $codecLabel · OPENGL ES 3.2",
                 color = AccentYellow,
                 fontFamily = JetBrainsMonoFont,
                 fontWeight = FontWeight.Bold,
@@ -1594,3 +1611,273 @@ private fun CheckeredIntensitySlider(
         }
     }
 }
+
+@Composable
+private fun GpuExportEngineCard(
+    config: ProjectExportConfig,
+    hardwareStatus: GlEs32ExportBridge.HardwareStatus?,
+    onUpdateConfig: (ProjectExportConfig) -> Unit
+) {
+    val palette = com.example.ui.theme.LocalS5Palette.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(SectionCardBg)
+            .padding(14.dp)
+            .testTag("gpu_export_engine_card"),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SectionHeaderLabel(stringResource(R.string.panel_gpu_engine))
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = ControlBg,
+                modifier = Modifier.border(1.dp, CardBorder, RoundedCornerShape(50))
+            ) {
+                Text(
+                    text = stringResource(R.string.export_engine_badge),
+                    color = AccentYellow,
+                    fontFamily = JetBrainsMonoFont,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 10.sp,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
+        }
+
+        // SoC status badge or non-blocking warning banner
+        if (hardwareStatus != null) {
+            val showWarning = !hardwareStatus.isOptimized || !hardwareStatus.es32Supported
+            val badgeAccent = when {
+                !hardwareStatus.es32Supported -> AccentRed
+                showWarning -> palette.accentBlueBright
+                else -> AccentGreen
+            }
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = InlineEditorBg,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, badgeAccent.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                    .testTag("soc_compatibility_banner")
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = if (hardwareStatus.isOptimized && hardwareStatus.es32Supported) {
+                            hardwareStatus.socSummary
+                        } else if (!hardwareStatus.es32Supported) {
+                            "OpenGL ES 3.2 Required"
+                        } else {
+                            "Compatibility Notice · ${hardwareStatus.socSummary}"
+                        },
+                        color = badgeAccent,
+                        fontFamily = JetBrainsMonoFont,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp
+                    )
+                    val note = hardwareStatus.warningMessage
+                    if (!note.isNullOrBlank()) {
+                        Text(
+                            text = note,
+                            color = TextDim,
+                            fontFamily = InterFont,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp
+                        )
+                    }
+                }
+            }
+        }
+
+        // Video Codec: H.264 default, HEVC optional via JSON config
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = stringResource(R.string.export_codec_label),
+                color = TextDim,
+                fontFamily = InterFont,
+                fontWeight = FontWeight.Medium,
+                fontSize = 12.sp
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ExportOptionChip(
+                    label = "H.264 / AVC",
+                    selected = !config.isHevc,
+                    modifier = Modifier.weight(1f),
+                    testTag = "export_codec_h264",
+                    onClick = {
+                        onUpdateConfig(
+                            config.copy(videoCodec = ProjectExportConfig.CODEC_AVC)
+                                .withQualityPreset(config.qualityPreset)
+                        )
+                    }
+                )
+                ExportOptionChip(
+                    label = if (hardwareStatus?.hevcSupported == false) "HEVC (N/A)" else "HEVC / H.265",
+                    selected = config.isHevc,
+                    modifier = Modifier.weight(1f),
+                    testTag = "export_codec_hevc",
+                    onClick = {
+                        onUpdateConfig(
+                            config.copy(videoCodec = ProjectExportConfig.CODEC_HEVC)
+                                .withQualityPreset(config.qualityPreset)
+                        )
+                    }
+                )
+            }
+        }
+
+        // Resolution
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = stringResource(R.string.export_resolution_label),
+                color = TextDim,
+                fontFamily = InterFont,
+                fontWeight = FontWeight.Medium,
+                fontSize = 12.sp
+            )
+            val currentShort = minOf(config.widthPx, config.heightPx)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    Triple("720p", 1280 to 720, currentShort <= 800),
+                    Triple("1080p", 1920 to 1080, currentShort in 801..1400),
+                    Triple("4K", 3840 to 2160, currentShort > 1400)
+                ).forEach { (label, dims, selected) ->
+                    ExportOptionChip(
+                        label = label,
+                        selected = selected,
+                        modifier = Modifier.weight(1f),
+                        testTag = "export_res_${label.lowercase(Locale.US)}",
+                        onClick = {
+                            onUpdateConfig(
+                                config.copy(widthPx = dims.first, heightPx = dims.second)
+                                    .withQualityPreset(config.qualityPreset)
+                            )
+                        }
+                    )
+                }
+            }
+        }
+
+        // Frame Rate
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = stringResource(R.string.export_fps_label),
+                color = TextDim,
+                fontFamily = InterFont,
+                fontWeight = FontWeight.Medium,
+                fontSize = 12.sp
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(24, 30, 60).forEach { fps ->
+                    ExportOptionChip(
+                        label = "$fps FPS",
+                        selected = config.frameRate == fps,
+                        modifier = Modifier.weight(1f),
+                        testTag = "export_fps_$fps",
+                        onClick = {
+                            onUpdateConfig(
+                                config.copy(frameRate = fps)
+                                    .withQualityPreset(config.qualityPreset)
+                            )
+                        }
+                    )
+                }
+            }
+        }
+
+        // Quality Preset
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = stringResource(R.string.export_quality_label),
+                color = TextDim,
+                fontFamily = InterFont,
+                fontWeight = FontWeight.Medium,
+                fontSize = 12.sp
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    ProjectExportConfig.PRESET_BALANCED to "Balanced",
+                    ProjectExportConfig.PRESET_HIGH to "High",
+                    ProjectExportConfig.PRESET_STUDIO to "Studio"
+                ).forEach { (presetKey, label) ->
+                    ExportOptionChip(
+                        label = label,
+                        selected = config.qualityPreset.equals(presetKey, ignoreCase = true),
+                        modifier = Modifier.weight(1f),
+                        testTag = "export_quality_$presetKey",
+                        onClick = {
+                            onUpdateConfig(config.withQualityPreset(presetKey))
+                        }
+                    )
+                }
+            }
+        }
+
+        // Read-only JSON export specification summary
+        Text(
+            text = "${config.resolutionLabel} · ${config.frameRateLabel} · ${config.videoBitrateLabel} · ${config.codecShortLabel} · BT.709 · JSON v${config.schemaVersion}",
+            color = TextMutedHex,
+            fontFamily = JetBrainsMonoFont,
+            fontSize = 10.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.testTag("export_json_spec_summary")
+        )
+    }
+}
+
+@Composable
+private fun ExportOptionChip(
+    label: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) AccentYellow.copy(alpha = 0.16f) else InlineEditorBg,
+        modifier = modifier
+            .height(48.dp)
+            .border(
+                width = if (selected) 1.5.dp else 1.dp,
+                color = if (selected) AccentYellow else CardBorder,
+                shape = RoundedCornerShape(10.dp)
+            )
+            .testTag(testTag)
+    ) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp)) {
+            Text(
+                text = label,
+                color = if (selected) AccentYellow else TextLight,
+                fontFamily = JetBrainsMonoFont,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+

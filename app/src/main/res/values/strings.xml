@@ -77,4 +77,10 @@
     <string name="export_open_gallery">Open</string>
     <string name="export_retry">Retry</string>
     <string name="export_back_settings">Back to Settings</string>
+    <string name="panel_gpu_engine">GPU Engine &amp; Codec</string>
+    <string name="export_engine_badge">OpenGL ES 3.2 · Zero-Copy EGL</string>
+    <string name="export_codec_label">Video Codec</string>
+    <string name="export_resolution_label">Resolution</string>
+    <string name="export_fps_label">Frame Rate</string>
+    <string name="export_quality_label">Quality Preset</string>
 </resources>
