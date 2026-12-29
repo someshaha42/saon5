@@ -1,10 +1,13 @@
 package com.example.features.editor
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import com.example.ui.icons.AppIcons
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDecay
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.exponentialDecay
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -43,8 +46,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -61,7 +66,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -78,6 +87,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -95,11 +105,14 @@ import com.example.ui.theme.JetBrainsMonoFont
 import com.example.ui.theme.LocalS5Palette
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
+import kotlin.math.tanh
 
 private const val MIN_LAYER_DURATION_US = 250_000L
 private const val DEFAULT_TOUCH_RESPONSE_MS = 160
@@ -168,6 +181,7 @@ fun TimelineBarSection(
     val hScroll = rememberScrollState()
     val vScroll = rememberScrollState()
     val textMeasurer = rememberTextMeasurer()
+    val coroutineScope = rememberCoroutineScope()
 
     val endingUs = project.endingPointUs.coerceAtLeast(1_000_000L)
     val durationSec = endingUs / 1_000_000f
@@ -207,6 +221,116 @@ fun TimelineBarSection(
     }
     var isProgrammaticScroll by remember { mutableStateOf(false) }
 
+    // Elastic rubber-band overscroll state (pulls timeline gently past 0:00 / end and springs back)
+    val maxOverscrollPx = with(density) { 46.dp.toPx() }
+    val overscrollOffsetPx = remember { Animatable(0f) }
+    var rawOverscrollAccumPx by remember { mutableFloatStateOf(0f) }
+    var boundaryHapticFired by remember { mutableStateOf(false) }
+    var isEdgeOverscrolling by remember { mutableStateOf(false) }
+    val overscrollNestedConnection = remember(maxOverscrollPx) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && rawOverscrollAccumPx != 0f && available.x != 0f) {
+                    val sameDir = (rawOverscrollAccumPx > 0f && available.x > 0f) ||
+                        (rawOverscrollAccumPx < 0f && available.x < 0f)
+                    if (!sameDir) {
+                        val nextRaw = if (abs(available.x) >= abs(rawOverscrollAccumPx)) {
+                            0f
+                        } else {
+                            rawOverscrollAccumPx + available.x
+                        }
+                        val consumedX = nextRaw - rawOverscrollAccumPx
+                        rawOverscrollAccumPx = nextRaw
+                        val visualOffset = maxOverscrollPx * tanh(rawOverscrollAccumPx / (maxOverscrollPx * 2.2f))
+                        isEdgeOverscrolling = abs(visualOffset) > 0.5f
+                        coroutineScope.launch { overscrollOffsetPx.snapTo(visualOffset) }
+                        return Offset(consumedX, 0f)
+                    }
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && abs(available.x) > 0.5f) {
+                    if (!boundaryHapticFired && abs(rawOverscrollAccumPx) < 1f) {
+                        boundaryHapticFired = true
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                    rawOverscrollAccumPx = (rawOverscrollAccumPx + available.x * 0.82f)
+                        .coerceIn(-maxOverscrollPx * 3.5f, maxOverscrollPx * 3.5f)
+                    val visualOffset = maxOverscrollPx * tanh(rawOverscrollAccumPx / (maxOverscrollPx * 2.2f))
+                    isEdgeOverscrolling = true
+                    coroutineScope.launch { overscrollOffsetPx.snapTo(visualOffset) }
+                    return Offset(available.x, 0f)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (rawOverscrollAccumPx != 0f || overscrollOffsetPx.value != 0f) {
+                    rawOverscrollAccumPx = 0f
+                    boundaryHapticFired = false
+                    isEdgeOverscrolling = false
+                    overscrollOffsetPx.animateTo(
+                        targetValue = 0f,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMedium
+                        )
+                    )
+                    return available
+                }
+                return Velocity.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                if (abs(available.x) > 220f) {
+                    val kick = (available.x * 0.032f).coerceIn(-maxOverscrollPx * 0.55f, maxOverscrollPx * 0.55f)
+                    if (!boundaryHapticFired) {
+                        boundaryHapticFired = true
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                    isEdgeOverscrolling = true
+                    overscrollOffsetPx.animateTo(
+                        targetValue = kick,
+                        animationSpec = tween(durationMillis = 85, easing = FastOutSlowInEasing)
+                    )
+                }
+                rawOverscrollAccumPx = 0f
+                boundaryHapticFired = false
+                if (overscrollOffsetPx.value != 0f) {
+                    overscrollOffsetPx.animateTo(
+                        targetValue = 0f,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                            stiffness = Spring.StiffnessMediumLow
+                        )
+                    )
+                }
+                isEdgeOverscrolling = false
+                return available
+            }
+        }
+    }
+
+    // Playhead magnetic targets: 0:00, project end, every clip start/end cut, and every keyframe
+    val playheadSnapTargets = remember(project.layers, project.keyframeTracks, endingUs) {
+        buildList {
+            add(0L)
+            add(endingUs)
+            project.layers.forEach { layer ->
+                add(layer.startTimeUs.coerceAtLeast(0L))
+                add(layer.endTimeUs.coerceIn(0L, endingUs))
+            }
+            project.keyframeTracks.values.forEach { track ->
+                track.keyframes.forEach { kf ->
+                    add(kf.timestampUs.coerceIn(0L, endingUs))
+                }
+            }
+        }.distinct().sorted()
+    }
+    val latestPlayheadSnapTargets by rememberUpdatedState(playheadSnapTargets)
+
     // Container root bounds for edge auto-scroll math
     var rootLeftPx by remember { mutableFloatStateOf(0f) }
     var rootRightPx by remember { mutableFloatStateOf(0f) }
@@ -238,7 +362,15 @@ fun TimelineBarSection(
     var isPinchZooming by remember { mutableStateOf(false) }
     var blockScrubUntilRelease by remember { mutableStateOf(false) }
 
-    // Scroll -> Playhead time (only during user scrubbing when not dragging/trimming a clip)
+    // Micro-haptic tick tracking when the playhead crosses clip cuts, keyframes, or boundaries
+    var lastCrossedSnapTargetUs by remember { mutableLongStateOf(-1L) }
+    var lastHapticTickNanos by remember { mutableLongStateOf(0L) }
+    var prevScrollTimeUs by remember { mutableLongStateOf(currentTimeUs) }
+    var wasUserScrolling by remember { mutableStateOf(false) }
+    val playheadSnapMagnetPx = with(density) { (6.5f * clampedSensitivity.coerceIn(0.7f, 1.3f)).dp.toPx() }
+    val frameStepUs = 33_333L // Clean 30fps frame stepping for stable M:SS FF readout
+
+    // Scroll -> Playhead time (1:1 scrubbing with frame quantization + magnetic crossing haptics)
     LaunchedEffect(hScroll) {
         snapshotFlow { hScroll.value }
             .distinctUntilChanged()
@@ -252,10 +384,95 @@ fun TimelineBarSection(
                     draggingKfId == null &&
                     hScroll.isScrollInProgress
                 ) {
-                    val timeUs = ((scrollPx / latestPxPerSecPx) * 1_000_000f)
+                    val rawTimeUs = ((scrollPx / latestPxPerSecPx) * 1_000_000f)
                         .toLong()
                         .coerceIn(0L, latestEndingUs)
-                    latestOnScrubTo(timeUs)
+                    val frameSnappedUs = if (rawTimeUs == 0L || rawTimeUs >= latestEndingUs) {
+                        rawTimeUs
+                    } else {
+                        ((rawTimeUs.toDouble() / frameStepUs).roundToLong() * frameStepUs)
+                            .coerceIn(0L, latestEndingUs)
+                    }
+
+                    // Fire subtle micro-haptic tick when crossing a clip cut, keyframe, 0:00, or end
+                    val lo = minOf(prevScrollTimeUs, rawTimeUs)
+                    val hi = maxOf(prevScrollTimeUs, rawTimeUs)
+                    if (hi > lo) {
+                        val crossed = latestPlayheadSnapTargets.firstOrNull { target ->
+                            target != lastCrossedSnapTargetUs && target in lo..hi
+                        }
+                        if (crossed != null) {
+                            val nowNanos = System.nanoTime()
+                            if (nowNanos - lastHapticTickNanos >= 55_000_000L) {
+                                lastHapticTickNanos = nowNanos
+                                lastCrossedSnapTargetUs = crossed
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                        } else if (lastCrossedSnapTargetUs >= 0L && abs(rawTimeUs - lastCrossedSnapTargetUs) > frameStepUs * 2L) {
+                            lastCrossedSnapTargetUs = -1L
+                        }
+                    }
+                    prevScrollTimeUs = rawTimeUs
+                    latestOnScrubTo(frameSnappedUs)
+                }
+            }
+    }
+
+    // Magnetic settle-snap when a user drag/fling stops right next to a cut, keyframe, 0:00, or end
+    LaunchedEffect(hScroll) {
+        snapshotFlow { hScroll.isScrollInProgress }
+            .distinctUntilChanged()
+            .collect { scrolling ->
+                if (scrolling) {
+                    if (!isProgrammaticScroll) wasUserScrolling = true
+                } else if (wasUserScrolling) {
+                    wasUserScrolling = false
+                    if (!latestIsPlaying &&
+                        !isPinchZooming &&
+                        draggingLayerId == null &&
+                        activeTrimLayerId == null &&
+                        draggingKfId == null
+                    ) {
+                        val secPx = latestPxPerSecPx.coerceAtLeast(0.5f)
+                        val curUs = ((hScroll.value / secPx) * 1_000_000f)
+                            .toLong()
+                            .coerceIn(0L, latestEndingUs)
+                        val magnetUs = ((playheadSnapMagnetPx / secPx) * 1_000_000f)
+                            .toLong()
+                            .coerceIn(frameStepUs, 220_000L)
+                        val nearest = latestPlayheadSnapTargets.minByOrNull { abs(it - curUs) }
+                        if (nearest != null && abs(nearest - curUs) in 1L..magnetUs) {
+                            val targetPx = ((nearest / 1_000_000f) * secPx)
+                                .roundToInt()
+                                .coerceIn(0, hScroll.maxValue.coerceAtLeast(0))
+                            isProgrammaticScroll = true
+                            try {
+                                hScroll.animateScrollTo(
+                                    value = targetPx,
+                                    animationSpec = spring(
+                                        dampingRatio = Spring.DampingRatioNoBouncy,
+                                        stiffness = Spring.StiffnessHigh
+                                    )
+                                )
+                            } finally {
+                                isProgrammaticScroll = false
+                            }
+                            latestOnScrubTo(nearest)
+                            prevScrollTimeUs = nearest
+                        }
+                    }
+                    if (rawOverscrollAccumPx != 0f || overscrollOffsetPx.value != 0f) {
+                        rawOverscrollAccumPx = 0f
+                        boundaryHapticFired = false
+                        overscrollOffsetPx.animateTo(
+                            targetValue = 0f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                stiffness = Spring.StiffnessMediumLow
+                            )
+                        )
+                        isEdgeOverscrolling = false
+                    }
                 }
             }
     }
@@ -279,6 +496,7 @@ fun TimelineBarSection(
                             isProgrammaticScroll = false
                         }
                     }
+                    prevScrollTimeUs = timeUs
                 }
             }
     }
@@ -452,9 +670,9 @@ fun TimelineBarSection(
                             } else {
                                 isPinchZooming = false
                                 lastSpanX = null
+                                // Touching during playback pauses immediately and lets this exact drag scrub seamlessly
                                 if (latestIsPlaying && !pressed.first().isConsumed) {
                                     latestOnPausePlayback()
-                                    blockScrubUntilRelease = true
                                 }
                             }
                         }
@@ -487,10 +705,11 @@ fun TimelineBarSection(
             trackHeight * trackRows.size + trackSpacing * (trackRows.size - 1)
         }
 
-        // Scrollable Timeline Content (controlled fling velocity, strictly clamped at 00:00 and endingPointUs)
+        // Scrollable Timeline Content (smooth glass-like inertia + elastic rubber-band overscroll around fixed center Playhead)
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .nestedScroll(overscrollNestedConnection)
                 .pointerInput(Unit) {
                     detectTapGestures(onTap = { onDeselectAll() })
                 }
@@ -504,6 +723,9 @@ fun TimelineBarSection(
                         flingBehavior = timelineFlingBehavior,
                         overscrollEffect = null
                     )
+                    .graphicsLayer {
+                        translationX = overscrollOffsetPx.value
+                    }
             ) {
                 Row(
                     modifier = Modifier.fillMaxHeight(),
@@ -536,6 +758,37 @@ fun TimelineBarSection(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(rulerHeight)
+                                        .pointerInput(endingUs, pxPerSecPx) {
+                                            detectTapGestures { tapOffset ->
+                                                if (draggingLayerId != null || activeTrimLayerId != null) return@detectTapGestures
+                                                if (latestIsPlaying) latestOnPausePlayback()
+                                                val secPx = latestPxPerSecPx.coerceAtLeast(0.5f)
+                                                val rawUs = ((tapOffset.x / secPx) * 1_000_000f)
+                                                    .toLong()
+                                                    .coerceIn(0L, latestEndingUs)
+                                                val frameUs = ((rawUs.toDouble() / frameStepUs).roundToLong() * frameStepUs)
+                                                    .coerceIn(0L, latestEndingUs)
+                                                val targetPx = ((frameUs / 1_000_000f) * secPx)
+                                                    .roundToInt()
+                                                    .coerceIn(0, hScroll.maxValue.coerceAtLeast(0))
+                                                coroutineScope.launch {
+                                                    isProgrammaticScroll = true
+                                                    try {
+                                                        hScroll.animateScrollTo(
+                                                            value = targetPx,
+                                                            animationSpec = spring(
+                                                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                                                stiffness = Spring.StiffnessMedium
+                                                            )
+                                                        )
+                                                    } finally {
+                                                        isProgrammaticScroll = false
+                                                    }
+                                                    latestOnScrubTo(frameUs)
+                                                    prevScrollTimeUs = frameUs
+                                                }
+                                            }
+                                        }
                                 ) {
                                     val visStartPx = (scrollPxSnapshot - viewportWidthPx).coerceAtLeast(0f)
                                     val visEndPx = (scrollPxSnapshot + viewportWidthPx * 1.6f)
@@ -1577,15 +1830,24 @@ fun TimelineBarSection(
             }
         }
 
-        // FIXED CENTER PLAYHEAD — crisp white vertical line starting right below the inline ruler timestamp
+        // FIXED CENTER PLAYHEAD (CTI) — stays locked dead-center while tracks glide underneath;
+        // subtly thickens when magnetically aligned onto a cut, keyframe, 0:00, or end.
+        val isPlayheadOnSnapTarget = remember(currentTimeUs, playheadSnapTargets, isEdgeOverscrolling) {
+            isEdgeOverscrolling || playheadSnapTargets.any { abs(it - currentTimeUs) <= 18_000L }
+        }
+        val playheadWidth by animateDpAsState(
+            targetValue = if (isPlayheadOnSnapTarget) 2.4.dp else PLAYHEAD_LINE_WIDTH_DP,
+            animationSpec = tween(durationMillis = 90, easing = FastOutSlowInEasing),
+            label = "playhead_snap_width"
+        )
         Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .padding(top = if (isFocusedSingleLayer) 0.dp else rulerHeight - 1.dp)
-                .width(PLAYHEAD_LINE_WIDTH_DP)
+                .width(playheadWidth)
                 .fillMaxHeight()
                 .zIndex(22f)
-                .clip(RoundedCornerShape(topStart = 1.dp, topEnd = 1.dp))
+                .clip(RoundedCornerShape(topStart = 1.25.dp, topEnd = 1.25.dp))
                 .background(palette.timelinePlayhead)
                 .testTag("fixed_center_playhead")
         )
@@ -1794,20 +2056,20 @@ private fun resolveSnapWithHysteresis(
 }
 
 /**
- * Controlled horizontal fling physics so scrubbing feels crisp and stops predictably
- * instead of overshooting across long timelines.
+ * Silky glass-like horizontal momentum physics modeled after CapCut / Instagram Edits
+ * fixed-playhead timeline scrubbing.
  */
 private class ControlledTimelineFlingBehavior(
     private val speedScale: Float,
     private val maxVelocityPxPerSec: Float
 ) : FlingBehavior {
-    private val frictionMultiplier = (1.65f / speedScale.coerceIn(0.5f, 1.8f)).coerceIn(0.95f, 3.0f)
+    private val frictionMultiplier = (0.98f / speedScale.coerceIn(0.5f, 1.8f)).coerceIn(0.62f, 1.95f)
     private val decaySpec = exponentialDecay<Float>(frictionMultiplier = frictionMultiplier)
 
     override suspend fun ScrollScope.performFling(initialVelocity: Float): Float {
         val scaledVelocity = (initialVelocity * speedScale)
             .coerceIn(-maxVelocityPxPerSec, maxVelocityPxPerSec)
-        if (abs(scaledVelocity) < 80f) return 0f
+        if (abs(scaledVelocity) < 42f) return 0f
 
         var velocityLeft = scaledVelocity
         var lastValue = 0f
