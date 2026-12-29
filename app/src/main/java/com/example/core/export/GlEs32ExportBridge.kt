@@ -241,7 +241,7 @@ object GlEs32ExportBridge {
         put("widthPx", outW)
         put("heightPx", outH)
         put("frameRate", config.frameRate.coerceIn(12, 120))
-        put("videoBitrateBps", (config.videoBitrateMbps * 1_000_000f).roundToInt().coerceIn(500_000, 80_000_000))
+        put("videoBitrateBps", (config.videoBitrateMbps * 1_000_000f).roundToInt().coerceIn(500_000, 100_000_000))
         put("keyframeIntervalSec", config.keyframeIntervalSec.coerceIn(1, 10))
         put("bitrateMode", config.bitrateMode)
         put("colorStandard", config.colorStandard)

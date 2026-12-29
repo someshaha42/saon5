@@ -94,28 +94,28 @@ data class ProjectExportConfig(
         val hevcEfficiency = if (isHevc) 0.72f else 1.0f
         val baseMbps = when (preset.lowercase(java.util.Locale.US)) {
             PRESET_STUDIO -> when {
-                is4k -> 42f
-                is1440p -> 26f
-                is1080p -> 18f
-                is480p -> 5f
-                else -> 10f
+                is4k -> 60f
+                is1440p -> 36f
+                is1080p -> 24f
+                is480p -> 6f
+                else -> 14f
             }
             PRESET_HIGH -> when {
-                is4k -> 28f
-                is1440p -> 18f
-                is1080p -> 12f
-                is480p -> 3.5f
-                else -> 7.5f
+                is4k -> 40f
+                is1440p -> 24f
+                is1080p -> 16f
+                is480p -> 4f
+                else -> 10f
             }
             else -> when {
-                is4k -> 20f
-                is1440p -> 12f
-                is1080p -> 8f
+                is4k -> 24f
+                is1440p -> 14f
+                is1080p -> 10f
                 is480p -> 2.5f
-                else -> 5f
+                else -> 6f
             }
         }
-        val tunedMbps = ((baseMbps * fpsScale * hevcEfficiency) * 2f).toInt().coerceAtLeast(2) / 2f
+        val tunedMbps = ((baseMbps * fpsScale * hevcEfficiency) * 2f).toInt().coerceAtLeast(2).coerceAtMost(200) / 2f
         val gop = if (preset.equals(PRESET_STUDIO, ignoreCase = true)) 1 else 2
         val audioKbps = when (preset.lowercase(java.util.Locale.US)) {
             PRESET_STUDIO -> 192

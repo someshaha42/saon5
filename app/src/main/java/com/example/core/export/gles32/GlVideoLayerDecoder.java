@@ -67,12 +67,7 @@ public final class GlVideoLayerDecoder {
         }
         extractor.selectTrack(videoTrack);
 
-        videoWidth = videoFormat.containsKey(MediaFormat.KEY_WIDTH)
-                ? videoFormat.getInteger(MediaFormat.KEY_WIDTH) : 1280;
-        videoHeight = videoFormat.containsKey(MediaFormat.KEY_HEIGHT)
-                ? videoFormat.getInteger(MediaFormat.KEY_HEIGHT) : 720;
-        rotationDegrees = videoFormat.containsKey(MediaFormat.KEY_ROTATION)
-                ? videoFormat.getInteger(MediaFormat.KEY_ROTATION) : 0;
+        applyFormatDimensions(videoFormat);
 
         frameThread = new HandlerThread("GlEs32DecodeTex_" + oesTextureId);
         frameThread.start();
@@ -89,13 +84,33 @@ public final class GlVideoLayerDecoder {
 
         String mime = videoFormat.getString(MediaFormat.KEY_MIME);
         decoder = MediaCodec.createDecoderByType(mime);
-        // Hint high throughput decoding on Snapdragon/MediaTek
+        // Prefer quality-neutral decode without starving offline encoder threads
         try {
-            videoFormat.setInteger(MediaFormat.KEY_PRIORITY, 0);
+            videoFormat.setInteger(MediaFormat.KEY_PRIORITY, 1);
         } catch (Throwable ignored) {
         }
         decoder.configure(videoFormat, outputSurface, null, 0);
         decoder.start();
+    }
+
+    private void applyFormatDimensions(MediaFormat fmt) {
+        if (fmt == null) return;
+        int rawW = fmt.containsKey(MediaFormat.KEY_WIDTH) ? fmt.getInteger(MediaFormat.KEY_WIDTH) : videoWidth;
+        int rawH = fmt.containsKey(MediaFormat.KEY_HEIGHT) ? fmt.getInteger(MediaFormat.KEY_HEIGHT) : videoHeight;
+        if (fmt.containsKey("crop-left") && fmt.containsKey("crop-right")
+                && fmt.containsKey("crop-top") && fmt.containsKey("crop-bottom")) {
+            int cw = fmt.getInteger("crop-right") - fmt.getInteger("crop-left") + 1;
+            int ch = fmt.getInteger("crop-bottom") - fmt.getInteger("crop-top") + 1;
+            if (cw > 0 && ch > 0) {
+                rawW = cw;
+                rawH = ch;
+            }
+        }
+        if (rawW > 0) videoWidth = rawW;
+        if (rawH > 0) videoHeight = rawH;
+        if (fmt.containsKey(MediaFormat.KEY_ROTATION)) {
+            rotationDegrees = fmt.getInteger(MediaFormat.KEY_ROTATION);
+        }
     }
 
     public int getDisplayWidth() {
@@ -158,6 +173,13 @@ public final class GlVideoLayerDecoder {
             feedInput();
 
             int outIdx = decoder.dequeueOutputBuffer(bufferInfo, 8_000L);
+            if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                try {
+                    applyFormatDimensions(decoder.getOutputFormat());
+                } catch (Throwable ignored) {
+                }
+                continue;
+            }
             if (outIdx >= 0) {
                 boolean isEos = (bufferInfo.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
                 if (isEos) outputEos = true;

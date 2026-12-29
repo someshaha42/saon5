@@ -131,10 +131,10 @@ public final class ExportConfigJson {
 
         int bitrateBps;
         if (obj.has("videoBitrateBps")) {
-            bitrateBps = clamp(obj.optInt("videoBitrateBps", 7_500_000), 500_000, 80_000_000);
+            bitrateBps = clamp(obj.optInt("videoBitrateBps", 7_500_000), 500_000, 100_000_000);
         } else {
             double mbps = obj.optDouble("videoBitrateMbps", 7.5);
-            bitrateBps = clamp((int) Math.round(mbps * 1_000_000.0), 500_000, 80_000_000);
+            bitrateBps = clamp((int) Math.round(mbps * 1_000_000.0), 500_000, 100_000_000);
         }
 
         int gop = clamp(obj.optInt("keyframeIntervalSec", 2), 1, 10);

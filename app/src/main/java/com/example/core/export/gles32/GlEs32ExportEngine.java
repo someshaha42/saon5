@@ -282,7 +282,8 @@ public final class GlEs32ExportEngine {
 
         try {
             // 1. Select & configure hardware surface MediaCodec encoder (with software fallback)
-            SelectedEncoder selected = selectAndConfigureEncoder(config, initialSoc);
+            SourceColorMeta sourceColor = probePrimarySourceColor(context, project);
+            SelectedEncoder selected = selectAndConfigureEncoder(config, initialSoc, sourceColor);
             encoder = selected.encoder;
             final String activeCodecName = selected.codecName;
             final boolean usedSoftwareFallback = selected.isSoftwareFallback;
@@ -743,9 +744,65 @@ public final class GlEs32ExportEngine {
         }
     }
 
+    private static final class SourceColorMeta {
+        final int colorStandard;
+        final int colorRange;
+        final int colorTransfer;
+
+        SourceColorMeta(int colorStandard, int colorRange, int colorTransfer) {
+            this.colorStandard = colorStandard;
+            this.colorRange = colorRange;
+            this.colorTransfer = colorTransfer;
+        }
+    }
+
+    private static SourceColorMeta probePrimarySourceColor(Context context, ProjectSnapshotJson project) {
+        if (project == null || project.visualLayers == null) return null;
+        for (ProjectSnapshotJson.LayerSpec layer : project.visualLayers) {
+            if (!"VIDEO".equalsIgnoreCase(layer.type) || layer.mediaUri == null) continue;
+            MediaExtractor ext = new MediaExtractor();
+            try {
+                ext.setDataSource(context, Uri.parse(layer.mediaUri), null);
+                int vTrack = findTrack(ext, "video/");
+                if (vTrack >= 0) {
+                    MediaFormat vf = ext.getTrackFormat(vTrack);
+                    int cs = vf.containsKey(MediaFormat.KEY_COLOR_STANDARD)
+                            ? vf.getInteger(MediaFormat.KEY_COLOR_STANDARD) : -1;
+                    int cr = vf.containsKey(MediaFormat.KEY_COLOR_RANGE)
+                            ? vf.getInteger(MediaFormat.KEY_COLOR_RANGE) : -1;
+                    int ct = vf.containsKey(MediaFormat.KEY_COLOR_TRANSFER)
+                            ? vf.getInteger(MediaFormat.KEY_COLOR_TRANSFER) : -1;
+                    // Only copy SDR-safe color tags onto an 8-bit RGBA EGL input surface
+                    boolean validStd = cs == MediaFormat.COLOR_STANDARD_BT709
+                            || cs == MediaFormat.COLOR_STANDARD_BT601_NTSC
+                            || cs == MediaFormat.COLOR_STANDARD_BT601_PAL;
+                    boolean validRange = cr == MediaFormat.COLOR_RANGE_LIMITED
+                            || cr == MediaFormat.COLOR_RANGE_FULL;
+                    boolean validTransfer = ct == MediaFormat.COLOR_TRANSFER_SDR_VIDEO;
+                    if (validStd || validRange || validTransfer) {
+                        return new SourceColorMeta(
+                                validStd ? cs : -1,
+                                validRange ? cr : -1,
+                                validTransfer ? ct : -1
+                        );
+                    }
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                try {
+                    ext.release();
+                } catch (Throwable ignored) {
+                }
+            }
+            break;
+        }
+        return null;
+    }
+
     private static SelectedEncoder selectAndConfigureEncoder(
             ExportConfigJson config,
-            SocHardwareProfile soc
+            SocHardwareProfile soc,
+            SourceColorMeta sourceColor
     ) throws Exception {
         String mime = config.videoCodecMime;
         MediaCodecInfo[] allInfos = new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos();
@@ -778,33 +835,69 @@ public final class GlEs32ExportEngine {
                     + config.getCodecShortLabel() + " (" + mime + ")." + hint);
         }
 
+        int colorStd = (sourceColor != null && sourceColor.colorStandard > 0)
+                ? sourceColor.colorStandard : config.colorStandard;
+        int colorRange = (sourceColor != null && sourceColor.colorRange > 0)
+                ? sourceColor.colorRange : config.colorRange;
+        int colorTransfer = (sourceColor != null && sourceColor.colorTransfer > 0)
+                ? sourceColor.colorTransfer : config.colorTransfer;
+
         Throwable lastError = null;
         for (MediaCodecInfo info : allCandidates) {
             boolean isSw = info.isSoftwareOnly();
-            // Attempt 0: full quality/performance tuned profile (High/Main + VBR + BT.709 + priority 0)
-            // Attempt 1: strip profile/level and operating rate hints for strict driver compatibility
-            for (int attempt = 0; attempt < 2; attempt++) {
+            MediaCodecInfo.CodecCapabilities caps = null;
+            try {
+                caps = info.getCapabilitiesForType(mime);
+            } catch (Throwable ignored) {
+            }
+
+            int clampedBitrate = config.videoBitrateBps;
+            if (caps != null && caps.getVideoCapabilities() != null
+                    && caps.getVideoCapabilities().getBitrateRange() != null) {
+                clampedBitrate = caps.getVideoCapabilities().getBitrateRange().clamp(clampedBitrate);
+            }
+
+            int desiredBitrateMode = "CBR".equalsIgnoreCase(config.bitrateMode)
+                    ? MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR
+                    : MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR;
+            int resolvedBitrateMode = resolveSupportedBitrateMode(caps, desiredBitrateMode);
+
+            // Stepped quality-preserving fallback so High/Main profile is kept even if a driver
+            // rejects optional hints like KEY_COMPLEXITY, KEY_PRIORITY, or KEY_BITRATE_MODE.
+            // 0: full quality (Profile+Level, BitrateMode, Priority=1 non-realtime, Max Complexity)
+            // 1: drop Complexity
+            // 2: drop Priority
+            // 3: drop BitrateMode (keep Profile+Level!)
+            // 4: minimal compatibility (no Profile/Level)
+            for (int attempt = 0; attempt < 5; attempt++) {
                 MediaCodec codec = null;
                 try {
                     codec = MediaCodec.createByCodecName(info.getName());
                     MediaFormat format = MediaFormat.createVideoFormat(mime, config.widthPx, config.heightPx);
                     format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-                    format.setInteger(MediaFormat.KEY_BIT_RATE, config.videoBitrateBps);
+                    format.setInteger(MediaFormat.KEY_BIT_RATE, clampedBitrate);
                     format.setInteger(MediaFormat.KEY_FRAME_RATE, config.frameRate);
                     format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, config.keyframeIntervalSec);
-                    format.setInteger(MediaFormat.KEY_COLOR_STANDARD, config.colorStandard);
-                    format.setInteger(MediaFormat.KEY_COLOR_RANGE, config.colorRange);
-                    format.setInteger(MediaFormat.KEY_COLOR_TRANSFER, config.colorTransfer);
+                    format.setInteger(MediaFormat.KEY_COLOR_STANDARD, colorStd);
+                    format.setInteger(MediaFormat.KEY_COLOR_RANGE, colorRange);
+                    format.setInteger(MediaFormat.KEY_COLOR_TRANSFER, colorTransfer);
 
-                    int desiredBitrateMode = "CBR".equalsIgnoreCase(config.bitrateMode)
-                            ? MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR
-                            : MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR;
-                    format.setInteger(MediaFormat.KEY_BITRATE_MODE, desiredBitrateMode);
-
-                    if (attempt == 0 && !isSw) {
-                        format.setInteger(MediaFormat.KEY_PRIORITY, 0);
-                        format.setInteger(MediaFormat.KEY_OPERATING_RATE, Math.max(config.frameRate, 60));
-                        applyPreferredProfile(info, mime, config, format);
+                    if (attempt <= 2 && resolvedBitrateMode >= 0) {
+                        format.setInteger(MediaFormat.KEY_BITRATE_MODE, resolvedBitrateMode);
+                    }
+                    if (attempt <= 1 && !isSw) {
+                        // Offline export: 1 = non-realtime / best effort quality (never 0 realtime!)
+                        format.setInteger(MediaFormat.KEY_PRIORITY, 1);
+                    }
+                    if (attempt == 0 && !isSw && caps != null && caps.getEncoderCapabilities() != null
+                            && caps.getEncoderCapabilities().getComplexityRange() != null) {
+                        int maxComplexity = caps.getEncoderCapabilities().getComplexityRange().getUpper();
+                        if (maxComplexity > 0) {
+                            format.setInteger(MediaFormat.KEY_COMPLEXITY, maxComplexity);
+                        }
+                    }
+                    if (attempt <= 3) {
+                        applyPreferredProfileAndLevel(caps, mime, config, format);
                     }
 
                     codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
@@ -824,6 +917,19 @@ public final class GlEs32ExportEngine {
                 + " encoder for " + config.widthPx + "×" + config.heightPx + ".", lastError);
     }
 
+    private static int resolveSupportedBitrateMode(MediaCodecInfo.CodecCapabilities caps, int desiredMode) {
+        if (caps == null || caps.getEncoderCapabilities() == null) return -1;
+        MediaCodecInfo.EncoderCapabilities encCaps = caps.getEncoderCapabilities();
+        if (encCaps.isBitrateModeSupported(desiredMode)) return desiredMode;
+        if (encCaps.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)) {
+            return MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR;
+        }
+        if (encCaps.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)) {
+            return MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR;
+        }
+        return -1;
+    }
+
     private static boolean supportsColorFormatSurface(MediaCodecInfo info, String mime) {
         try {
             MediaCodecInfo.CodecCapabilities caps = info.getCapabilitiesForType(mime);
@@ -838,36 +944,82 @@ public final class GlEs32ExportEngine {
         return false;
     }
 
-    private static void applyPreferredProfile(
-            MediaCodecInfo info,
+    private static void applyPreferredProfileAndLevel(
+            MediaCodecInfo.CodecCapabilities caps,
             String mime,
             ExportConfigJson config,
             MediaFormat format
     ) {
         try {
-            MediaCodecInfo.CodecCapabilities caps = info.getCapabilitiesForType(mime);
-            if (caps == null || caps.profileLevels == null) return;
+            if (caps == null || caps.profileLevels == null || caps.profileLevels.length == 0) return;
+            long pixelsPerSec = (long) config.widthPx * config.heightPx * Math.max(1, config.frameRate);
+            int maxDim = Math.max(config.widthPx, config.heightPx);
+
             if (ExportConfigJson.MIME_AVC.equalsIgnoreCase(mime)) {
-                int target = "main".equalsIgnoreCase(config.codecProfile)
+                int targetProfile = "main".equalsIgnoreCase(config.codecProfile)
                         ? MediaCodecInfo.CodecProfileLevel.AVCProfileMain
                         : MediaCodecInfo.CodecProfileLevel.AVCProfileHigh;
-                for (MediaCodecInfo.CodecProfileLevel pl : caps.profileLevels) {
-                    if (pl.profile == target) {
-                        format.setInteger(MediaFormat.KEY_PROFILE, target);
-                        return;
-                    }
+                int requiredLevel;
+                if (maxDim > 2560 || pixelsPerSec > 3840L * 2160L * 30L) {
+                    requiredLevel = MediaCodecInfo.CodecProfileLevel.AVCLevel52;
+                } else if (maxDim > 1920) {
+                    requiredLevel = MediaCodecInfo.CodecProfileLevel.AVCLevel51;
+                } else if (pixelsPerSec > 1920L * 1080L * 32L) {
+                    requiredLevel = MediaCodecInfo.CodecProfileLevel.AVCLevel42;
+                } else if (maxDim > 1280) {
+                    requiredLevel = MediaCodecInfo.CodecProfileLevel.AVCLevel41;
+                } else {
+                    requiredLevel = MediaCodecInfo.CodecProfileLevel.AVCLevel32;
+                }
+                int chosenLevel = pickCompatibleLevel(caps.profileLevels, targetProfile, requiredLevel);
+                if (chosenLevel == -1 && targetProfile == MediaCodecInfo.CodecProfileLevel.AVCProfileHigh) {
+                    targetProfile = MediaCodecInfo.CodecProfileLevel.AVCProfileMain;
+                    chosenLevel = pickCompatibleLevel(caps.profileLevels, targetProfile, requiredLevel);
+                }
+                if (chosenLevel > 0) {
+                    format.setInteger(MediaFormat.KEY_PROFILE, targetProfile);
+                    format.setInteger(MediaFormat.KEY_LEVEL, chosenLevel);
                 }
             } else if (ExportConfigJson.MIME_HEVC.equalsIgnoreCase(mime)) {
-                int target = MediaCodecInfo.CodecProfileLevel.HEVCProfileMain;
-                for (MediaCodecInfo.CodecProfileLevel pl : caps.profileLevels) {
-                    if (pl.profile == target) {
-                        format.setInteger(MediaFormat.KEY_PROFILE, target);
-                        return;
-                    }
+                int targetProfile = MediaCodecInfo.CodecProfileLevel.HEVCProfileMain;
+                int requiredLevel;
+                if (maxDim > 2560 && config.frameRate > 32) {
+                    requiredLevel = MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel51;
+                } else if (maxDim > 1920) {
+                    requiredLevel = MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel5;
+                } else if (pixelsPerSec > 1920L * 1080L * 32L) {
+                    requiredLevel = MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel41;
+                } else if (maxDim > 1280) {
+                    requiredLevel = MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel4;
+                } else {
+                    requiredLevel = MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel31;
+                }
+                int chosenLevel = pickCompatibleLevel(caps.profileLevels, targetProfile, requiredLevel);
+                if (chosenLevel > 0) {
+                    format.setInteger(MediaFormat.KEY_PROFILE, targetProfile);
+                    format.setInteger(MediaFormat.KEY_LEVEL, chosenLevel);
                 }
             }
         } catch (Throwable ignored) {
         }
+    }
+
+    private static int pickCompatibleLevel(
+            MediaCodecInfo.CodecProfileLevel[] profileLevels,
+            int targetProfile,
+            int requiredLevel
+    ) {
+        int bestMeeting = Integer.MAX_VALUE;
+        int highestSupported = -1;
+        for (MediaCodecInfo.CodecProfileLevel pl : profileLevels) {
+            if (pl.profile != targetProfile) continue;
+            if (pl.level > highestSupported) highestSupported = pl.level;
+            if (pl.level >= requiredLevel && pl.level < bestMeeting) {
+                bestMeeting = pl.level;
+            }
+        }
+        if (bestMeeting != Integer.MAX_VALUE) return bestMeeting;
+        return highestSupported;
     }
 
     // ---- GPU Drawing Helpers ----
@@ -1218,9 +1370,26 @@ public final class GlEs32ExportEngine {
             if (vMime == null || !vMime.equalsIgnoreCase(config.videoCodecMime)) return null;
             int srcW = vf.containsKey(MediaFormat.KEY_WIDTH) ? vf.getInteger(MediaFormat.KEY_WIDTH) : 0;
             int srcH = vf.containsKey(MediaFormat.KEY_HEIGHT) ? vf.getInteger(MediaFormat.KEY_HEIGHT) : 0;
-            int maxSrc = Math.max(srcW, srcH);
+            if (vf.containsKey("crop-left") && vf.containsKey("crop-right")
+                    && vf.containsKey("crop-top") && vf.containsKey("crop-bottom")) {
+                int cw = vf.getInteger("crop-right") - vf.getInteger("crop-left") + 1;
+                int ch = vf.getInteger("crop-bottom") - vf.getInteger("crop-top") + 1;
+                if (cw > 0 && ch > 0) {
+                    srcW = cw;
+                    srcH = ch;
+                }
+            }
+            int rotation = vf.containsKey(MediaFormat.KEY_ROTATION) ? vf.getInteger(MediaFormat.KEY_ROTATION) : 0;
+            int normRot = ((rotation % 360) + 360) % 360;
+            int dispW = (normRot == 90 || normRot == 270) ? srcH : srcW;
+            int dispH = (normRot == 90 || normRot == 270) ? srcW : srcH;
+
+            int maxSrc = Math.max(dispW, dispH);
             int maxReq = Math.max(config.widthPx, config.heightPx);
             if (Math.abs(maxSrc - maxReq) > 64) return null;
+
+            float srcFps = readTrackFps(vf);
+            if (srcFps > 0f && Math.abs(srcFps - config.frameRate) > 2.5f) return null;
 
             if (listener != null) {
                 listener.onProgress(0.15f, "Direct Remux (Pass-through)…",
@@ -1231,7 +1400,7 @@ public final class GlEs32ExportEngine {
             int aTrack = project.audioLayers.isEmpty() ? -1 : findTrack(extractor, "audio/");
             ContentResolver resolver = context.getContentResolver();
             Uri collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
-            ContentValues values = createMediaStoreVideoValues(outputFileName, durationUs, srcW, srcH);
+            ContentValues values = createMediaStoreVideoValues(outputFileName, durationUs, dispW, dispH);
             Uri outUri = resolver.insert(collection, values);
             if (outUri == null) return null;
 
@@ -1245,6 +1414,9 @@ public final class GlEs32ExportEngine {
                     return null;
                 }
                 muxer = new MediaMuxer(pfd.getFileDescriptor(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+                if (normRot != 0) {
+                    muxer.setOrientationHint(normRot);
+                }
                 extractor.selectTrack(vTrack);
                 int dstV = muxer.addTrack(vf);
                 int dstA = -1;
@@ -1259,6 +1431,7 @@ public final class GlEs32ExportEngine {
                 MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
                 long lastVPts = -1L;
                 long lastAPts = -1L;
+                long firstVPts = -1L;
                 boolean seenVKey = false;
 
                 while (!cancelled.get()) {
@@ -1278,6 +1451,7 @@ public final class GlEs32ExportEngine {
                             extractor.advance();
                             continue;
                         }
+                        if (!seenVKey) firstVPts = sampleTime;
                         seenVKey = true;
                         long pts = sampleTime;
                         if (lastVPts >= 0L && pts <= lastVPts) pts = lastVPts + 1L;
@@ -1291,6 +1465,10 @@ public final class GlEs32ExportEngine {
                                     "Lossless " + config.getCodecShortLabel() + " copy", vWritten, 0);
                         }
                     } else if (trackIdx == aTrack && dstA >= 0) {
+                        if (!seenVKey || (firstVPts >= 0L && sampleTime + 10_000L < firstVPts)) {
+                            extractor.advance();
+                            continue;
+                        }
                         long pts = sampleTime;
                         if (lastAPts >= 0L && pts <= lastAPts) pts = lastAPts + 1L;
                         lastAPts = pts;
@@ -1327,7 +1505,7 @@ public final class GlEs32ExportEngine {
             publish.put(MediaStore.MediaColumns.IS_PENDING, 0);
             resolver.update(outUri, publish, null, null);
 
-            String specSummary = srcW + " × " + srcH + " · " + config.frameRate + " FPS · "
+            String specSummary = dispW + " × " + dispH + " · " + config.frameRate + " FPS · "
                     + config.getCodecShortLabel() + " · Direct Remux";
             if (listener != null) {
                 listener.onProgress(1.0f, "Saved to Gallery!", outputFileName, vWritten, vWritten);
@@ -1340,8 +1518,8 @@ public final class GlEs32ExportEngine {
                     sizeBytes,
                     "video/mp4",
                     "direct-remux",
-                    srcW,
-                    srcH,
+                    dispW,
+                    dispH,
                     config.frameRate,
                     durationUs,
                     config.getCodecShortLabel()
@@ -1354,6 +1532,20 @@ public final class GlEs32ExportEngine {
             } catch (Throwable ignored) {
             }
         }
+    }
+
+    private static float readTrackFps(MediaFormat format) {
+        if (format == null || !format.containsKey(MediaFormat.KEY_FRAME_RATE)) return -1f;
+        try {
+            int type = format.getValueTypeForKey(MediaFormat.KEY_FRAME_RATE);
+            if (type == MediaFormat.TYPE_FLOAT) {
+                return format.getFloat(MediaFormat.KEY_FRAME_RATE);
+            } else if (type == MediaFormat.TYPE_INTEGER) {
+                return (float) format.getInteger(MediaFormat.KEY_FRAME_RATE);
+            }
+        } catch (Throwable ignored) {
+        }
+        return -1f;
     }
 
     /**

@@ -224,11 +224,12 @@ public final class GlEs32Context {
         GLES32.glGenTextures(1, tex, 0);
         int id = tex[0];
         GLES32.glBindTexture(GLES32.GL_TEXTURE_2D, id);
-        GLES32.glTexParameteri(GLES32.GL_TEXTURE_2D, GLES32.GL_TEXTURE_MIN_FILTER, GLES32.GL_LINEAR);
+        GLES32.glTexParameteri(GLES32.GL_TEXTURE_2D, GLES32.GL_TEXTURE_MIN_FILTER, GLES32.GL_LINEAR_MIPMAP_LINEAR);
         GLES32.glTexParameteri(GLES32.GL_TEXTURE_2D, GLES32.GL_TEXTURE_MAG_FILTER, GLES32.GL_LINEAR);
         GLES32.glTexParameteri(GLES32.GL_TEXTURE_2D, GLES32.GL_TEXTURE_WRAP_S, GLES32.GL_CLAMP_TO_EDGE);
         GLES32.glTexParameteri(GLES32.GL_TEXTURE_2D, GLES32.GL_TEXTURE_WRAP_T, GLES32.GL_CLAMP_TO_EDGE);
         GLUtils.texImage2D(GLES32.GL_TEXTURE_2D, 0, bitmap, 0);
+        GLES32.glGenerateMipmap(GLES32.GL_TEXTURE_2D);
         GLES32.glBindTexture(GLES32.GL_TEXTURE_2D, 0);
         return id;
     }

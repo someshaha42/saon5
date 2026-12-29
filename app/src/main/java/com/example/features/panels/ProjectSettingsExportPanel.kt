@@ -1762,6 +1762,17 @@ private fun GpuExportEngineCard(
     val estimatedBytes = remember(projectDurationUs, config.videoBitrateMbps, config.audioBitrateKbps) {
         ProjectMediaExporter.estimateFileSizeBytes(projectDurationUs, config.videoBitrateMbps, config.audioBitrateKbps)
     }
+    var hasCustomBitrate by remember {
+        val expectedMbps = config.withQualityPreset(config.qualityPreset).videoBitrateMbps
+        mutableStateOf(kotlin.math.abs(config.videoBitrateMbps - expectedMbps) > 0.25f)
+    }
+    val applyWithOptionalPreset: (ProjectExportConfig) -> Unit = { updated ->
+        if (hasCustomBitrate) {
+            onUpdateConfig(updated)
+        } else {
+            onUpdateConfig(updated.withQualityPreset(updated.qualityPreset))
+        }
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1859,9 +1870,8 @@ private fun GpuExportEngineCard(
                     modifier = Modifier.weight(1f),
                     testTag = "export_codec_h264",
                     onClick = {
-                        onUpdateConfig(
+                        applyWithOptionalPreset(
                             config.copy(videoCodec = ProjectExportConfig.CODEC_AVC)
-                                .withQualityPreset(config.qualityPreset)
                         )
                     }
                 )
@@ -1871,9 +1881,8 @@ private fun GpuExportEngineCard(
                     modifier = Modifier.weight(1f),
                     testTag = "export_codec_hevc",
                     onClick = {
-                        onUpdateConfig(
+                        applyWithOptionalPreset(
                             config.copy(videoCodec = ProjectExportConfig.CODEC_HEVC)
-                                .withQualityPreset(config.qualityPreset)
                         )
                     }
                 )
@@ -1907,9 +1916,8 @@ private fun GpuExportEngineCard(
                         modifier = Modifier.weight(1f),
                         testTag = "export_res_${label.lowercase(Locale.US)}",
                         onClick = {
-                            onUpdateConfig(
+                            applyWithOptionalPreset(
                                 config.copy(widthPx = dims.first, heightPx = dims.second)
-                                    .withQualityPreset(config.qualityPreset)
                             )
                         }
                     )
@@ -1949,9 +1957,8 @@ private fun GpuExportEngineCard(
                         modifier = Modifier.weight(1f),
                         testTag = "export_fps_$fps",
                         onClick = {
-                            onUpdateConfig(
+                            applyWithOptionalPreset(
                                 config.copy(frameRate = fps)
-                                    .withQualityPreset(config.qualityPreset)
                             )
                         }
                     )
@@ -1979,10 +1986,11 @@ private fun GpuExportEngineCard(
                 ).forEach { (presetKey, label) ->
                     ExportOptionChip(
                         label = label,
-                        selected = config.qualityPreset.equals(presetKey, ignoreCase = true),
+                        selected = !hasCustomBitrate && config.qualityPreset.equals(presetKey, ignoreCase = true),
                         modifier = Modifier.weight(1f),
                         testTag = "export_quality_$presetKey",
                         onClick = {
+                            hasCustomBitrate = false
                             onUpdateConfig(config.withQualityPreset(presetKey))
                         }
                     )
@@ -2013,7 +2021,7 @@ private fun GpuExportEngineCard(
                     fontSize = 11.5.sp
                 )
                 Text(
-                    text = "Bitrate: ${config.videoBitrateLabel}",
+                    text = if (hasCustomBitrate) "Bitrate: ${config.videoBitrateLabel} (Custom)" else "Bitrate: ${config.videoBitrateLabel}",
                     color = AccentYellow,
                     fontFamily = JetBrainsMonoFont,
                     fontWeight = FontWeight.Bold,
@@ -2021,12 +2029,13 @@ private fun GpuExportEngineCard(
                 )
             }
             Slider(
-                value = config.videoBitrateMbps.coerceIn(1f, 50f),
+                value = config.videoBitrateMbps.coerceIn(1f, 100f),
                 onValueChange = { mbps ->
-                    val snapped = ((mbps * 2f).roundToInt() / 2f).coerceIn(1f, 50f)
+                    hasCustomBitrate = true
+                    val snapped = ((mbps * 2f).roundToInt() / 2f).coerceIn(1f, 100f)
                     onUpdateConfig(config.copy(videoBitrateMbps = snapped))
                 },
-                valueRange = 1f..50f,
+                valueRange = 1f..100f,
                 colors = SliderDefaults.colors(
                     thumbColor = AccentYellow,
                     activeTrackColor = AccentYellow,
@@ -2060,8 +2069,9 @@ private fun GpuExportEngineCard(
         }
 
         // Read-only JSON export specification summary
+        val colorShort = config.colorStandard.substringBefore(" ").ifBlank { "BT.709" }
         Text(
-            text = "${config.resolutionLabel} · ${config.frameRateLabel} · ${config.videoBitrateLabel} · ${config.codecShortLabel} · BT.709 · JSON v${config.schemaVersion}",
+            text = "${config.resolutionLabel} · ${config.frameRateLabel} · ${config.videoBitrateLabel} · ${config.codecShortLabel} · $colorShort · JSON v${config.schemaVersion}",
             color = TextMutedHex,
             fontFamily = JetBrainsMonoFont,
             fontSize = 10.sp,
