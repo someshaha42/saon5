@@ -675,7 +675,7 @@ private fun MaskColorEraserRow(
                 .background(if (isEyedropperActive) DrawAccent.copy(alpha = 0.22f) else DrawControlBg)
                 .border(
                     width = if (isEyedropperActive) 1.5.dp else 1.dp,
-                    color = if (isEyedropperActive) DrawAccent else Color(0xFF3A4150),
+                    color = if (isEyedropperActive) DrawAccent else com.example.ui.theme.LocalS5Palette.current.borderSubtle,
                     shape = RoundedCornerShape(10.dp)
                 )
                 .clickable(role = Role.Button, onClick = onToggleEyedropper)
@@ -702,7 +702,7 @@ private fun MaskColorEraserRow(
                 .height(44.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .background(DrawControlBg)
-                .border(1.dp, Color(0xFF3A4150), RoundedCornerShape(10.dp))
+                .border(1.dp, com.example.ui.theme.LocalS5Palette.current.borderSubtle, RoundedCornerShape(10.dp))
                 .clickable(role = Role.Button) {
                     activePickerColor = selectedColorArgb ?: 0x00FFFFFFL
                     showPicker = true

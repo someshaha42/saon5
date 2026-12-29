@@ -127,7 +127,7 @@ internal fun TimelineAudioClipContent(
 }
 
 /**
- * VIDEO Layer Strip: repeating frame thumbnails separated by crisp thin dividers.
+ * VIDEO Layer Strip: seamless repeating frame thumbnails with integrated blue audio waveform overlay.
  */
 @Composable
 internal fun TimelineVideoFilmstrip(
@@ -135,11 +135,11 @@ internal fun TimelineVideoFilmstrip(
     widthDp: Dp,
     modifier: Modifier = Modifier
 ) {
+    val palette = LocalS5Palette.current
     val uriStr = layer.mediaUri
     val tileCount = remember(layer.id, layer.durationUs) {
-        (layer.durationUs / 1_000_000f).roundToInt().coerceIn(2, 10)
+        (layer.durationUs / 1_000_000f).roundToInt().coerceIn(2, 12)
     }
-    val showDividers = (widthDp / tileCount) >= 22.dp
 
     Box(modifier = modifier) {
         Row(modifier = Modifier.fillMaxSize()) {
@@ -175,14 +175,46 @@ internal fun TimelineVideoFilmstrip(
                         )
                     }
                 }
+            }
+        }
 
-                if (showDividers && i < tileCount - 1) {
-                    Box(
-                        modifier = Modifier
-                            .width(1.dp)
-                            .fillMaxHeight()
-                            .background(Color.White.copy(alpha = 0.55f))
+        // Integrated bottom audio waveform overlay matching reference video
+        if (!layer.audio.isMuted && widthDp >= 28.dp) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxSize()
+            ) {
+                Canvas(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxSize()
+                ) {
+                    val stripHeight = (size.height * 0.36f).coerceAtLeast(8.dp.toPx())
+                    val stripTop = size.height - stripHeight
+                    drawRect(
+                        color = Color(0x6B041427),
+                        topLeft = Offset(0f, stripTop),
+                        size = androidx.compose.ui.geometry.Size(size.width, stripHeight)
                     )
+                    val stepPx = 2.6.dp.toPx()
+                    val barCount = (size.width / stepPx).toInt().coerceIn(4, 260)
+                    val actualStep = size.width / barCount
+                    val baseY = size.height - 1.dp.toPx()
+                    for (i in 0 until barCount) {
+                        val env = 0.18f + 0.78f * abs(
+                            sin(i * 0.31f + layer.id.hashCode() * 0.013f)
+                        ) * (0.55f + 0.45f * abs(sin(i * 0.89f + 0.6f)))
+                        val h = (stripHeight - 2.dp.toPx()) * env
+                        val x = i * actualStep + actualStep * 0.5f
+                        drawLine(
+                            color = palette.audioWave.copy(alpha = 0.92f),
+                            start = Offset(x, baseY),
+                            end = Offset(x, (baseY - h).coerceAtLeast(stripTop + 1.dp.toPx())),
+                            strokeWidth = 1.5.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+                    }
                 }
             }
         }

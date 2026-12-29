@@ -1285,7 +1285,7 @@ data class ExportHistoryEntry(
 @Serializable
 data class EditorSettings(
     val objectDurationSec: Float = 5.0f,
-    val themeMode: ThemeMode = ThemeMode.LIGHT,
+    val themeMode: ThemeMode = ThemeMode.DARK,
     val timelineSpeedScale: Float = 1.0f,
     val timelineSensitivity: Float = 1.0f,
     val timelineTouchResponseMs: Int = 160
@@ -1466,3 +1466,27 @@ fun formatShortTimeUs(timeUs: Long): String {
         "%02d:%02d".format(mins, secs)
     }
 }
+
+fun formatRulerTickSec(totalSeconds: Long): String {
+    val safeSec = totalSeconds.coerceAtLeast(0L)
+    val hrs = safeSec / 3600L
+    val mins = (safeSec % 3600L) / 60L
+    val secs = safeSec % 60L
+    return if (hrs > 0L) {
+        "%d:%02d:%02d".format(hrs, mins, secs)
+    } else {
+        "%d:%02d".format(mins, secs)
+    }
+}
+
+fun formatFrameTimeUs(timeUs: Long, fps: Int = 30): Pair<String, String> {
+    val safeUs = timeUs.coerceAtLeast(0L)
+    val safeFps = fps.coerceIn(1, 120)
+    val totalSec = safeUs / 1_000_000L
+    val remUs = safeUs % 1_000_000L
+    val frame = ((remUs * safeFps) / 1_000_000L).toInt().coerceIn(0, safeFps - 1)
+    val mins = totalSec / 60L
+    val secs = totalSec % 60L
+    return "%d:%02d".format(mins, secs) to "%02d".format(frame)
+}
+

@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
@@ -83,7 +84,8 @@ import androidx.compose.ui.zIndex
 import com.example.core.model.EditorLayer
 import com.example.core.model.EditorProject
 import com.example.core.model.LayerType
-import com.example.core.model.formatShortTimeUs
+import com.example.core.model.formatFrameTimeUs
+import com.example.core.model.formatRulerTickSec
 import com.example.core.service.TimelineTrackingService
 import com.example.features.editor.tools.CurveGraphGlyph
 import com.example.features.editor.tools.KeyframeDiamondMarker
@@ -104,14 +106,14 @@ private const val DEFAULT_TOUCH_RESPONSE_MS = 160
 private const val MAX_TIMELINE_ZOOM = 240f
 private const val MAX_FLING_VELOCITY_PX_PER_SEC = 5200f
 
-// Measured exact proportions from reference video (44px clip height : 16px gap => 36dp : 12dp)
-private val RULER_HEIGHT_DP = 28.dp
+// Measured proportions matching pure black reference video timeline
+private val RULER_HEIGHT_DP = 32.dp
 private val RULER_TO_TRACKS_GAP_DP = 8.dp
-private val TRACK_HEIGHT_DP = 36.dp
-private val TRACK_SPACING_DP = 12.dp
-private val CLIP_CORNER_RADIUS_DP = 6.dp
-private val TRIM_HANDLE_WIDTH_DP = 14.dp
-private val PLAYHEAD_LINE_WIDTH_DP = 1.5.dp
+private val TRACK_HEIGHT_DP = 46.dp
+private val TRACK_SPACING_DP = 10.dp
+private val CLIP_CORNER_RADIUS_DP = 8.dp
+private val TRIM_HANDLE_WIDTH_DP = 13.dp
+private val PLAYHEAD_LINE_WIDTH_DP = 1.75.dp
 
 /**
  * Multi-Layer Timeline — solid, rigid, zero-wobble physical editing controls:
@@ -388,9 +390,9 @@ fun TimelineBarSection(
 
     val rulerLabelStyle = remember(palette.timelineRulerText) {
         TextStyle(
-            fontFamily = JetBrainsMonoFont,
-            fontWeight = FontWeight.Normal,
-            fontSize = 10.sp,
+            fontFamily = InterFont,
+            fontWeight = FontWeight.Medium,
+            fontSize = 11.sp,
             color = palette.timelineRulerText,
             fontFeatureSettings = "tnum"
         )
@@ -547,7 +549,7 @@ fun TimelineBarSection(
                                         val sec = idx.toLong() * stepSec
                                         val x = sec * pxPerSecPx
                                         if (x <= contentWidthPx + pxPerSecPx * stepSec * 0.5f) {
-                                            val label = formatShortTimeUs(sec * 1_000_000L)
+                                            val label = formatRulerTickSec(sec)
                                             val measured = textMeasurer.measure(
                                                 text = label,
                                                 style = rulerLabelStyle
@@ -555,7 +557,7 @@ fun TimelineBarSection(
                                             drawText(
                                                 textLayoutResult = measured,
                                                 topLeft = Offset(
-                                                    x = (x - measured.size.width / 2f).coerceAtLeast(0f),
+                                                    x = x - measured.size.width / 2f,
                                                     y = centerY - measured.size.height / 2f
                                                 )
                                             )
@@ -596,30 +598,6 @@ fun TimelineBarSection(
                                             .fillMaxWidth()
                                             .height(totalTracksHeight)
                                     ) {
-                                        // Steady crisp white boundary lines at exact 00:00 start & endingPointUs end
-                                        if (currentTimeUs <= 10_000L) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .align(Alignment.TopStart)
-                                                    .offset(x = (-1).dp)
-                                                    .width(2.dp)
-                                                    .height(totalTracksHeight)
-                                                    .zIndex(1f)
-                                                    .background(palette.timelinePlayhead.copy(alpha = 0.72f))
-                                            )
-                                        }
-                                        if (currentTimeUs >= endingUs - 10_000L) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .align(Alignment.TopStart)
-                                                    .offset(x = timelineContentWidth - 1.dp)
-                                                    .width(2.dp)
-                                                    .height(totalTracksHeight)
-                                                    .zIndex(1f)
-                                                    .background(palette.timelinePlayhead.copy(alpha = 0.72f))
-                                            )
-                                        }
-
                                         if (trackRows.isEmpty()) {
                                             Box(
                                                 modifier = Modifier
@@ -627,7 +605,8 @@ fun TimelineBarSection(
                                                     .height(trackHeight)
                                                     .clip(RoundedCornerShape(CLIP_CORNER_RADIUS_DP))
                                                     .background(palette.timelineSlot)
-                                                    .border(0.5.dp, Color.Transparent, RoundedCornerShape(CLIP_CORNER_RADIUS_DP)),
+                                                    .clickable { onThumbnailClick() }
+                                                    .testTag("timeline_empty_add_clip"),
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Text(
@@ -635,23 +614,11 @@ fun TimelineBarSection(
                                                     color = palette.timelineRulerText,
                                                     fontFamily = InterFont,
                                                     fontWeight = FontWeight.Medium,
-                                                    fontSize = 11.sp
+                                                    fontSize = 11.5.sp
                                                 )
                                             }
                                         } else {
-                                            // Recessed rounded track slots
-                                            val slotWidthDp = timelineContentWidth.coerceAtLeast(120.dp)
-                                            trackRows.indices.forEach { rIdx ->
-                                                Box(
-                                                    modifier = Modifier
-                                                        .offset(y = rowStepDp * rIdx)
-                                                        .width(slotWidthDp)
-                                                        .height(trackHeight)
-                                                        .clip(RoundedCornerShape(CLIP_CORNER_RADIUS_DP))
-                                                        .background(palette.timelineSlot)
-                                                        .border(0.5.dp, Color.Transparent, RoundedCornerShape(CLIP_CORNER_RADIUS_DP))
-                                                )
-                                            }
+                                            // Pure black backdrop so clips float cleanly without grey lane bars (matching video)
 
                                             // Steady, solid warm amber-gold (#E6B83E) gap insertion bar (NO blinking!)
                                             val gapIdx = dragInsertGapIndex
@@ -1192,13 +1159,19 @@ fun TimelineBarSection(
                                                                             modifier = Modifier
                                                                                 .width(handleVisualW)
                                                                                 .fillMaxHeight()
+                                                                                .clip(
+                                                                                    RoundedCornerShape(
+                                                                                        topStart = CLIP_CORNER_RADIUS_DP,
+                                                                                        bottomStart = CLIP_CORNER_RADIUS_DP
+                                                                                    )
+                                                                                )
                                                                                 .background(palette.timelineSelection),
                                                                             contentAlignment = Alignment.Center
                                                                         ) {
                                                                             Box(
                                                                                 modifier = Modifier
                                                                                     .width(2.dp)
-                                                                                    .height(14.dp)
+                                                                                    .height(16.dp)
                                                                                     .clip(RoundedCornerShape(1.dp))
                                                                                     .background(palette.timelineHandleNotch)
                                                                             )
@@ -1306,13 +1279,19 @@ fun TimelineBarSection(
                                                                             modifier = Modifier
                                                                                 .width(handleVisualW)
                                                                                 .fillMaxHeight()
+                                                                                .clip(
+                                                                                    RoundedCornerShape(
+                                                                                        topEnd = CLIP_CORNER_RADIUS_DP,
+                                                                                        bottomEnd = CLIP_CORNER_RADIUS_DP
+                                                                                    )
+                                                                                )
                                                                                 .background(palette.timelineSelection),
                                                                             contentAlignment = Alignment.Center
                                                                         ) {
                                                                             Box(
                                                                                 modifier = Modifier
                                                                                     .width(2.dp)
-                                                                                    .height(14.dp)
+                                                                                    .height(16.dp)
                                                                                     .clip(RoundedCornerShape(1.dp))
                                                                                     .background(palette.timelineHandleNotch)
                                                                             )
@@ -1446,9 +1425,9 @@ fun TimelineBarSection(
             }
         }
 
-        // Left Floating Controls:
-        // - Option Panel mode (focused single layer): floating [ ✕  ✓ ] matching right-side [ ◇+  ∠ ] (no box/border)
-        // - Normal Edit mode: live Timer Readout ("00:00 / 00:05") at top-left of ruler row
+        // Left side in normal edit mode is completely empty pure black (no eye/hide, no volume, no top-left timer).
+        // Option Panel mode (focused single layer) retains [ ✕  ✓ ] controls.
+        val railScrollOffsetDp = if (isFocusedSingleLayer) 0.dp else with(density) { vScroll.value.toDp() }
         if (isFocusedSingleLayer) {
             Row(
                 modifier = Modifier
@@ -1502,29 +1481,95 @@ fun TimelineBarSection(
                 }
             }
         } else {
-            Row(
+            val (curMain, curFrames) = formatFrameTimeUs(currentTimeUs, fps = 30)
+            val (totMain, totFrames) = formatFrameTimeUs(endingUs, fps = 30)
+
+            // Inline center current timestamp pinned right ON the ruler row above the vertical playhead line
+            Box(
                 modifier = Modifier
-                    .align(Alignment.TopStart)
+                    .align(Alignment.TopCenter)
                     .height(rulerHeight)
-                    .background(palette.timelineBg)
-                    .padding(start = 12.dp, end = 14.dp)
+                    .background(
+                        Brush.horizontalGradient(
+                            0.0f to Color.Transparent,
+                            0.18f to palette.timelineBg,
+                            0.82f to palette.timelineBg,
+                            1.0f to Color.Transparent
+                        )
+                    )
+                    .padding(horizontal = 24.dp)
                     .zIndex(26f)
                     .testTag("timeline_duration_readout"),
-                verticalAlignment = Alignment.CenterVertically
+                contentAlignment = Alignment.Center
             ) {
-                val formattedTimer = buildAnnotatedString {
-                    withStyle(SpanStyle(color = palette.timelineTimerCurrent, fontWeight = FontWeight.SemiBold)) {
-                        append(formatShortTimeUs(currentTimeUs))
-                    }
-                    withStyle(SpanStyle(color = palette.timelineTimerTotal, fontWeight = FontWeight.Normal)) {
-                        append(" / ")
-                        append(formatShortTimeUs(endingUs))
-                    }
-                }
                 Text(
-                    text = formattedTimer,
-                    fontFamily = JetBrainsMonoFont,
-                    fontSize = 11.5.sp,
+                    text = buildAnnotatedString {
+                        withStyle(
+                            SpanStyle(
+                                color = palette.timelineTimerCurrent,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.5.sp
+                            )
+                        ) {
+                            append(curMain)
+                        }
+                        append(" ")
+                        withStyle(
+                            SpanStyle(
+                                color = palette.timelineTimerTotal,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 10.sp
+                            )
+                        ) {
+                            append(curFrames)
+                        }
+                    },
+                    fontFamily = InterFont,
+                    maxLines = 1,
+                    softWrap = false,
+                    style = TextStyle(fontFeatureSettings = "tnum")
+                )
+            }
+
+            // Pinned total duration at far right of the ruler row with black fade mask
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .height(rulerHeight)
+                    .background(
+                        Brush.horizontalGradient(
+                            0.0f to Color.Transparent,
+                            0.28f to palette.timelineBg,
+                            1.0f to palette.timelineBg
+                        )
+                    )
+                    .padding(start = 26.dp, end = 14.dp)
+                    .zIndex(25f),
+                contentAlignment = Alignment.CenterEnd
+            ) {
+                Text(
+                    text = buildAnnotatedString {
+                        withStyle(
+                            SpanStyle(
+                                color = palette.timelineTimerCurrent.copy(alpha = 0.85f),
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 11.5.sp
+                            )
+                        ) {
+                            append(totMain)
+                        }
+                        append(" ")
+                        withStyle(
+                            SpanStyle(
+                                color = palette.timelineTimerTotal,
+                                fontWeight = FontWeight.Normal,
+                                fontSize = 9.5.sp
+                            )
+                        ) {
+                            append(totFrames)
+                        }
+                    },
+                    fontFamily = InterFont,
                     maxLines = 1,
                     softWrap = false,
                     style = TextStyle(fontFeatureSettings = "tnum")
@@ -1532,88 +1577,15 @@ fun TimelineBarSection(
             }
         }
 
-        // Left-Rail Row Controls (Eye / Mute) — hidden in focused single-layer mode to keep layer strip clean
-        val railScrollOffsetDp = if (isFocusedSingleLayer) 0.dp else with(density) { vScroll.value.toDp() }
-        val railWidth = 98.dp
-        if (!isFocusedSingleLayer) {
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .width(railWidth)
-                .fillMaxHeight()
-                .padding(top = rulerHeight + rulerToTracksGap)
-                .zIndex(20f)
-                .clipToBounds()
-        ) {
-            trackRows.forEachIndexed { rowIndex, rowClips ->
-                val trackIdx = rowClips.firstOrNull()?.trackIndex ?: return@forEachIndexed
-                val isAudioOnlyRow = rowClips.all { it.type == LayerType.AUDIO }
-                val hasVideoRow = rowClips.any { it.type == LayerType.VIDEO }
-                val isRowHidden = rowClips.all { it.isHidden }
-                val isRowMuted = rowClips.all { it.audio.isMuted }
-                val rowY = (rowStepDp * rowIndex) - railScrollOffsetDp
-                Row(
-                    modifier = Modifier
-                        .offset(y = rowY)
-                        .fillMaxWidth()
-                        .height(trackHeight)
-                        .background(palette.timelineBg.copy(alpha = 0.88f))
-                        .padding(start = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Start
-                ) {
-                    if (!isAudioOnlyRow) {
-                        Box(
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .size(width = 28.dp, height = trackHeight)
-                                .clickable {
-                                    latestOnPausePlayback()
-                                    onToggleRowHidden(trackIdx)
-                                }
-                                .testTag("track_rail_eye_$trackIdx"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = if (isRowHidden) AppIcons.Common.hidden else AppIcons.Common.visible,
-                                contentDescription = if (isRowHidden) "Show track row" else "Hide track row",
-                                tint = if (isRowHidden) palette.timelineRulerDot else palette.timelineTimerCurrent,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                    }
-                    if (isAudioOnlyRow || hasVideoRow) {
-                        Box(
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .size(width = 28.dp, height = trackHeight)
-                                .clickable {
-                                    latestOnPausePlayback()
-                                    onToggleRowMuted(trackIdx)
-                                }
-                                .testTag("track_rail_mute_$trackIdx"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = if (isRowMuted) AppIcons.AudioAndSpeed.volumeOff else AppIcons.AudioAndSpeed.volumeOn,
-                                contentDescription = if (isRowMuted) "Unmute track row" else "Mute track row",
-                                tint = if (isRowMuted) palette.timelineRulerDot else palette.timelineTimerCurrent,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        }
-
-        // FIXED CENTER PLAYHEAD — crisp 1.5.dp solid vertical line
+        // FIXED CENTER PLAYHEAD — crisp white vertical line starting right below the inline ruler timestamp
         Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
+                .padding(top = if (isFocusedSingleLayer) 0.dp else rulerHeight - 1.dp)
                 .width(PLAYHEAD_LINE_WIDTH_DP)
                 .fillMaxHeight()
                 .zIndex(22f)
+                .clip(RoundedCornerShape(topStart = 1.dp, topEnd = 1.dp))
                 .background(palette.timelinePlayhead)
                 .testTag("fixed_center_playhead")
         )
@@ -1740,6 +1712,44 @@ fun TimelineBarSection(
                         CurveGraphGlyph(
                             color = if (isCurveGraphActive) palette.timelineSelection else palette.timelineTimerCurrent,
                             modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Trailing circular blue "+" add-media button pinned at right edge of the primary track (matching reference video)
+        if (!isFocusedSingleLayer && selectedRowIdx != 0) {
+            val addBtnRowY = rulerHeight + rulerToTracksGap - railScrollOffsetDp
+            if (addBtnRowY >= rulerHeight - 4.dp && addBtnRowY <= maxHeight) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(y = addBtnRowY + (trackHeight - 48.dp) / 2f)
+                        .padding(end = 4.dp)
+                        .size(48.dp)
+                        .zIndex(27f)
+                        .clip(CircleShape)
+                        .clickable {
+                            latestOnPausePlayback()
+                            onThumbnailClick()
+                        }
+                        .testTag("timeline_add_media_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(palette.accentBlue)
+                            .border(1.5.dp, Color.Black.copy(alpha = 0.25f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = AppIcons.Common.add,
+                            contentDescription = "Add media clip",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }

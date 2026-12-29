@@ -650,7 +650,7 @@ private fun EyedropperPlusButton(
 
                 // Glass pipette barrel
                 drawRoundRect(
-                    color = Color(0xFF323946),
+                    color = Color(0xFF232327),
                     topLeft = Offset(cx - bodyW * 0.5f, bodyTop),
                     size = Size(bodyW, bodyBottom - bodyTop),
                     cornerRadius = CornerRadius(bodyW * 0.5f, bodyW * 0.5f)
@@ -672,7 +672,7 @@ private fun EyedropperPlusButton(
                 )
                 // Rubber collar ring
                 drawRoundRect(
-                    color = Color(0xFF3F4756),
+                    color = Color(0xFF2E2E33),
                     topLeft = Offset(cx - bodyW * 0.86f, bodyTop - 3.dp.toPx()),
                     size = Size(bodyW * 1.72f, 7.dp.toPx()),
                     cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
