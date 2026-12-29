@@ -82,9 +82,12 @@ data class ProjectExportConfig(
     fun withQualityPreset(preset: String): ProjectExportConfig {
         val longSide = maxOf(widthPx, heightPx)
         val is4k = longSide >= 3000
-        val is1080p = longSide in 1600..2999
+        val is1440p = longSide in 2200..2999
+        val is1080p = longSide in 1600..2199
+        val is480p = longSide <= 900
         val fpsScale = when {
             frameRate >= 55 -> 1.45f
+            frameRate >= 45 -> 1.25f
             frameRate >= 30 -> 1.0f
             else -> 0.85f
         }
@@ -92,21 +95,27 @@ data class ProjectExportConfig(
         val baseMbps = when (preset.lowercase(java.util.Locale.US)) {
             PRESET_STUDIO -> when {
                 is4k -> 42f
+                is1440p -> 26f
                 is1080p -> 18f
+                is480p -> 5f
                 else -> 10f
             }
             PRESET_HIGH -> when {
                 is4k -> 28f
+                is1440p -> 18f
                 is1080p -> 12f
+                is480p -> 3.5f
                 else -> 7.5f
             }
             else -> when {
                 is4k -> 20f
+                is1440p -> 12f
                 is1080p -> 8f
+                is480p -> 2.5f
                 else -> 5f
             }
         }
-        val tunedMbps = ((baseMbps * fpsScale * hevcEfficiency) * 2f).toInt().coerceAtLeast(4) / 2f
+        val tunedMbps = ((baseMbps * fpsScale * hevcEfficiency) * 2f).toInt().coerceAtLeast(2) / 2f
         val gop = if (preset.equals(PRESET_STUDIO, ignoreCase = true)) 1 else 2
         val audioKbps = when (preset.lowercase(java.util.Locale.US)) {
             PRESET_STUDIO -> 192

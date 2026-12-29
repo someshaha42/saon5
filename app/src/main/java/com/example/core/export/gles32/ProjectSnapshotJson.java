@@ -71,7 +71,29 @@ public final class ProjectSnapshotJson {
         public final float saturation;
         public final float warmth;
         public final float coolness;
+        public final float blur;
+        public final float sharpen;
         public final boolean blackAndWhite;
+
+        public FilterSpec(
+                float brightness,
+                float contrast,
+                float saturation,
+                float warmth,
+                float coolness,
+                float blur,
+                float sharpen,
+                boolean blackAndWhite
+        ) {
+            this.brightness = brightness;
+            this.contrast = contrast;
+            this.saturation = saturation;
+            this.warmth = warmth;
+            this.coolness = coolness;
+            this.blur = blur;
+            this.sharpen = sharpen;
+            this.blackAndWhite = blackAndWhite;
+        }
 
         public FilterSpec(
                 float brightness,
@@ -81,12 +103,18 @@ public final class ProjectSnapshotJson {
                 float coolness,
                 boolean blackAndWhite
         ) {
-            this.brightness = brightness;
-            this.contrast = contrast;
-            this.saturation = saturation;
-            this.warmth = warmth;
-            this.coolness = coolness;
-            this.blackAndWhite = blackAndWhite;
+            this(brightness, contrast, saturation, warmth, coolness, 0f, 0f, blackAndWhite);
+        }
+
+        public boolean isIdentity() {
+            return Math.abs(brightness) < 0.005f
+                    && Math.abs(contrast - 1f) < 0.005f
+                    && Math.abs(saturation - 1f) < 0.005f
+                    && Math.abs(warmth) < 0.005f
+                    && Math.abs(coolness) < 0.005f
+                    && blur < 0.005f
+                    && sharpen < 0.005f
+                    && !blackAndWhite;
         }
     }
 
@@ -139,6 +167,8 @@ public final class ProjectSnapshotJson {
         public final EffectRectSpec shadow;
         public final EffectRectSpec border;
         public final EffectRectSpec stroke;
+        public final String textAnimation; // NONE, FADE_IN, SLIDE, POP
+        public final boolean hasSpeedEdit;
 
         public LayerSpec(
                 String id,
@@ -160,7 +190,9 @@ public final class ProjectSnapshotJson {
                 FilterSpec filter,
                 EffectRectSpec shadow,
                 EffectRectSpec border,
-                EffectRectSpec stroke
+                EffectRectSpec stroke,
+                String textAnimation,
+                boolean hasSpeedEdit
         ) {
             this.id = id;
             this.type = type;
@@ -182,10 +214,27 @@ public final class ProjectSnapshotJson {
             this.shadow = shadow;
             this.border = border;
             this.stroke = stroke;
+            this.textAnimation = textAnimation != null ? textAnimation : "NONE";
+            this.hasSpeedEdit = hasSpeedEdit;
         }
 
         public boolean hasMaskTexture() {
             return hasShapeMask || hasEraserMask;
+        }
+
+        public boolean isIdentityTransform() {
+            if (!samples.isEmpty()) return false;
+            return Math.abs(baseTransform.positionX) < 0.5f
+                    && Math.abs(baseTransform.positionY) < 0.5f
+                    && Math.abs(baseTransform.positionZ) < 0.5f
+                    && Math.abs(baseTransform.scaleX - 1f) < 0.005f
+                    && Math.abs(baseTransform.scaleY - 1f) < 0.005f
+                    && Math.abs(baseTransform.rotationDeg) < 0.1f
+                    && Math.abs(baseTransform.rotationXDeg) < 0.1f
+                    && Math.abs(baseTransform.rotationYDeg) < 0.1f
+                    && Math.abs(baseTransform.opacity - 1f) < 0.005f
+                    && !baseTransform.flipX
+                    && !baseTransform.flipY;
         }
 
         public TransformSample sampleAt(long timelineUs) {
@@ -307,6 +356,30 @@ public final class ProjectSnapshotJson {
         this.audioLayers = audioLayers;
     }
 
+    /**
+     * Checks whether this project consists strictly of a single unedited video clip
+     * with no effects, filters, masks, overlays, transforms, speed ramps, or separate audio tracks.
+     * Eligible projects can use Direct Remux / Pass-through (PDF Page 16) for instant lossless export.
+     */
+    public boolean isDirectRemuxEligible() {
+        if (visualLayers.size() != 1) return false;
+        LayerSpec v = visualLayers.get(0);
+        if (!"VIDEO".equalsIgnoreCase(v.type) || v.mediaUri == null) return false;
+        if (v.startTimeUs > 50_000L) return false;
+        if (v.hasMaskTexture() || v.hasSpeedEdit) return false;
+        if (!v.filter.isIdentity() || !v.isIdentityTransform()) return false;
+        if (v.shadow.enabled || v.border.enabled || v.stroke.enabled) return false;
+        if (audioLayers.size() > 1) return false;
+        if (audioLayers.size() == 1) {
+            LayerSpec a = audioLayers.get(0);
+            if (!a.id.equals(v.id)) return false;
+            if (Math.abs(a.audioVolume - 1f) > 0.02f || a.audioFadeInSec > 0.01f || a.audioFadeOutSec > 0.01f) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     public static ProjectSnapshotJson fromJson(String jsonString) throws JSONException {
         JSONObject root = new JSONObject(jsonString);
         JSONObject obj = root.has("project") ? root.getJSONObject("project") : root;
@@ -406,18 +479,22 @@ public final class ProjectSnapshotJson {
                 (float) fo.optDouble("saturation", 1.0),
                 (float) fo.optDouble("warmth", 0.0),
                 (float) fo.optDouble("coolness", 0.0),
+                (float) Math.max(0.0, Math.min(1.0, fo.optDouble("blur", 0.0))),
+                (float) Math.max(0.0, Math.min(1.0, fo.optDouble("sharpen", 0.0))),
                 fo.optBoolean("blackAndWhite", false)
         )
-                : new FilterSpec(0f, 1f, 1f, 0f, 0f, false);
+                : new FilterSpec(0f, 1f, 1f, 0f, 0f, 0f, 0f, false);
 
         EffectRectSpec shadow = parseEffect(lo.optJSONObject("shadow"));
         EffectRectSpec border = parseEffect(lo.optJSONObject("border"));
         EffectRectSpec stroke = parseEffect(lo.optJSONObject("stroke"));
+        String textAnim = lo.optString("textAnimation", "NONE").toUpperCase();
+        boolean hasSpeedEdit = lo.optBoolean("hasSpeedEdit", false);
 
         return new LayerSpec(
                 id, type, trackIndex, startUs, endUs, mediaUri, useDemoArt, accentArgb,
                 hasShapeMask, hasEraserMask, audioVol, audioMuted, fadeIn, fadeOut,
-                baseT, samples, filter, shadow, border, stroke
+                baseT, samples, filter, shadow, border, stroke, textAnim, hasSpeedEdit
         );
     }
 

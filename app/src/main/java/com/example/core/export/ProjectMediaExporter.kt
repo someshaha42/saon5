@@ -151,4 +151,46 @@ object ProjectMediaExporter {
         }
         runCatching { context.startActivity(intent) }
     }
+
+    suspend fun copyExportToSafUri(
+        context: Context,
+        sourceUri: Uri,
+        targetSafUri: Uri
+    ): Boolean = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        com.example.core.export.gles32.GlEs32ExportEngine.copyExportToSafUri(
+            context, sourceUri, targetSafUri
+        )
+    }
+
+    fun formatFrameIntervalMs(fps: Int): String {
+        val safeFps = fps.coerceIn(1, 240)
+        return String.format(Locale.US, "%.2f ms", 1000.0 / safeFps)
+    }
+
+    fun estimateFileSizeBytes(
+        durationUs: Long,
+        videoBitrateMbps: Float,
+        audioBitrateKbps: Int
+    ): Long {
+        val seconds = (durationUs.coerceAtLeast(1_000_000L) / 1_000_000.0)
+        val totalBps = (videoBitrateMbps.coerceAtLeast(0.5f) * 1_000_000.0) + (audioBitrateKbps.coerceAtLeast(0) * 1000.0)
+        return ((totalBps / 8.0) * seconds).toLong().coerceAtLeast(1024L)
+    }
+
+    fun queryFreeStorageBytes(context: Context): Long = runCatching {
+        val dir = context.getExternalFilesDir(null) ?: context.filesDir
+        val stat = android.os.StatFs(dir.absolutePath)
+        stat.availableBlocksLong * stat.blockSizeLong
+    }.getOrDefault(0L)
+
+    fun formatStorageSize(bytes: Long): String {
+        if (bytes <= 0L) return "—"
+        val gb = bytes / (1024.0 * 1024.0 * 1024.0)
+        return if (gb >= 1.0) {
+            String.format(Locale.US, "%.2f GB free", gb)
+        } else {
+            val mb = bytes / (1024.0 * 1024.0)
+            String.format(Locale.US, "%.0f MB free", mb)
+        }
+    }
 }

@@ -753,6 +753,7 @@ fun EditorScreen(
                 customWidth = project.customAspectWidth,
                 customHeight = project.customAspectHeight,
                 canvasBackground = project.canvasBackground,
+                projectDurationUs = project.endingPointUs,
                 exportState = if (state.activeExportProjectId == null || state.activeExportProjectId == project.id) {
                     state.exportState
                 } else {

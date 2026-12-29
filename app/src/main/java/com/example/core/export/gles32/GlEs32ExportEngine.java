@@ -223,7 +223,6 @@ public final class GlEs32ExportEngine {
         final int outH = config.heightPx;
         final int fps = config.frameRate;
         final long durationUs = Math.max(1_000_000L, project.durationUs);
-        final long frameDurationUs = Math.max(1L, 1_000_000L / fps);
         final int totalFrames = Math.max(1, (int) Math.round((durationUs / 1_000_000.0) * fps));
 
         SocHardwareProfile initialSoc = SocHardwareProfile.detect();
@@ -232,21 +231,29 @@ public final class GlEs32ExportEngine {
         File tempAudioFile = new File(context.getCacheDir(), "gles32_aud_" + System.currentTimeMillis() + ".m4a");
         String outputFileName = buildOutputFileName(project.projectName);
 
+        // Fast path: Direct Remux / Pass-through when single unedited video has no effects/edits (PDF Page 16)
+        if (project.isDirectRemuxEligible()) {
+            ExportResult remuxed = tryDirectVideoRemux(context, project, config, outputFileName, durationUs, cancelled, listener);
+            if (remuxed != null) {
+                return remuxed;
+            }
+        }
+
         if (listener != null) {
             listener.onProgress(0.02f, "Initializing OpenGL ES 3.2…",
                     outW + " × " + outH + " · " + fps + " FPS · " + config.getCodecShortLabel(), 0, totalFrames);
         }
 
-        // Start parallel audio extraction/transcoding right away
-        ProjectSnapshotJson.LayerSpec primaryAudio = project.audioLayers.isEmpty() ? null : project.audioLayers.get(0);
+        // Start parallel multi-track audio decode + mix + AAC encode pipeline right away
+        final boolean hasAudioTracks = !project.audioLayers.isEmpty();
         AtomicBoolean audioReady = new AtomicBoolean(false);
-        CountDownLatch audioLatch = new CountDownLatch(primaryAudio != null ? 1 : 0);
+        CountDownLatch audioLatch = new CountDownLatch(hasAudioTracks ? 1 : 0);
         Thread audioThread = null;
-        if (primaryAudio != null) {
+        if (hasAudioTracks) {
             audioThread = new Thread(() -> {
                 try {
-                    boolean ok = AudioTrackPipeline.prepareAudioM4a(
-                            context, primaryAudio, config, durationUs, tempAudioFile, cancelled
+                    boolean ok = AudioTrackPipeline.prepareMixedAudioM4a(
+                            context, project.audioLayers, config, durationUs, tempAudioFile, cancelled
                     );
                     audioReady.set(ok);
                 } catch (Throwable ignored) {
@@ -254,7 +261,7 @@ public final class GlEs32ExportEngine {
                 } finally {
                     audioLatch.countDown();
                 }
-            }, "GlEs32AudioPipeline");
+            }, "GlEs32AudioMixer");
             audioThread.start();
         }
 
@@ -274,10 +281,11 @@ public final class GlEs32ExportEngine {
         int[] vboIds = new int[2];
 
         try {
-            // 1. Select & configure hardware surface MediaCodec encoder
+            // 1. Select & configure hardware surface MediaCodec encoder (with software fallback)
             SelectedEncoder selected = selectAndConfigureEncoder(config, initialSoc);
             encoder = selected.encoder;
             final String activeCodecName = selected.codecName;
+            final boolean usedSoftwareFallback = selected.isSoftwareFallback;
 
             encCbThread = new HandlerThread("GlEs32EncCb", Process.THREAD_PRIORITY_DISPLAY);
             encCbThread.start();
@@ -437,10 +445,12 @@ public final class GlEs32ExportEngine {
             }
 
             // 4. Zero-readback GPU frame render loop
-            final String codecTag = config.getCodecShortLabel() + " · " + activeSoc.tier.displayName;
+            final String modeTag = usedSoftwareFallback ? "SW Fallback" : activeSoc.tier.displayName;
+            final String codecTag = config.getCodecShortLabel() + " · " + modeTag;
             final String specSummary = outW + " × " + outH + " · " + fps + " FPS · "
-                    + config.getBitrateMbpsLabel() + " · " + config.getCodecShortLabel() + " · GLES 3.2";
-            final float videoProgressWeight = primaryAudio != null ? 0.88f : 0.94f;
+                    + config.getBitrateMbpsLabel() + " · " + config.getCodecShortLabel()
+                    + (usedSoftwareFallback ? " · SW" : " · GLES 3.2");
+            final float videoProgressWeight = hasAudioTracks ? 0.88f : 0.94f;
             final long startMs = System.currentTimeMillis();
             long lastEmitMs = 0L;
 
@@ -466,7 +476,9 @@ public final class GlEs32ExportEngine {
                     throw new IllegalStateException("Hardware encoder error: " + encErr.getMessage(), encErr);
                 }
 
-                long timeUs = frameIndex * frameDurationUs;
+                // Exact drift-free nanosecond timestamp scheduler (e.g., 16.6667 ms @ 60 FPS)
+                long timeNs = (frameIndex * 1_000_000_000L) / fps;
+                long timeUs = timeNs / 1_000L;
 
                 // Clear viewport & draw Canvas Background
                 GLES32.glBindFramebuffer(GLES32.GL_FRAMEBUFFER, 0);
@@ -480,12 +492,31 @@ public final class GlEs32ExportEngine {
                     if (timeUs < layer.startTimeUs || timeUs > layer.endTimeUs) continue;
 
                     ProjectSnapshotJson.TransformSample t = layer.sampleAt(timeUs);
+                    float animOpacity = t.opacity;
+                    float animOffsetY = 0f;
+                    float animScale = 1f;
+                    if ("TEXT".equalsIgnoreCase(layer.type) && !"NONE".equalsIgnoreCase(layer.textAnimation)) {
+                        long localUs = Math.max(0L, timeUs - layer.startTimeUs);
+                        float p = Math.min(1f, localUs / 450_000f);
+                        float eased = 1f - (1f - p) * (1f - p) * (1f - p); // cubic ease-out
+                        if ("FADE_IN".equalsIgnoreCase(layer.textAnimation)) {
+                            animOpacity *= eased;
+                        } else if ("SLIDE".equalsIgnoreCase(layer.textAnimation)) {
+                            animOpacity *= Math.min(1f, p * 1.4f);
+                            animOffsetY = -(1f - eased) * 0.16f;
+                        } else if ("POP".equalsIgnoreCase(layer.textAnimation)) {
+                            animOpacity *= Math.min(1f, p * 1.8f);
+                            animScale = 0.65f + 0.35f * (float) (1.0 + Math.sin(p * Math.PI) * 0.14) * eased;
+                            if (p >= 1f) animScale = 1f;
+                        }
+                    }
+
                     float zScale = Math.max(0.15f, Math.min(4.0f, 1f + t.positionZ / 1000f));
 
                     // Build 3D MVP matching S5 Editor Compose graphicsLayer transforms
                     Matrix.setIdentityM(modelMatrix, 0);
                     float tx = (t.positionX * uniformScale / (outW * 0.5f)) * aspect;
-                    float ty = -(t.positionY * uniformScale / (outH * 0.5f));
+                    float ty = -(t.positionY * uniformScale / (outH * 0.5f)) + animOffsetY;
                     Matrix.translateM(modelMatrix, 0, tx, ty, 0f);
                     if (Math.abs(t.rotationXDeg) > 0.05f) {
                         Matrix.rotateM(modelMatrix, 0, -t.rotationXDeg, 1f, 0f, 0f);
@@ -496,15 +527,15 @@ public final class GlEs32ExportEngine {
                     if (Math.abs(t.rotationDeg) > 0.05f) {
                         Matrix.rotateM(modelMatrix, 0, -t.rotationDeg, 0f, 0f, 1f);
                     }
-                    float sx = t.scaleX * zScale * aspect * (t.flipX ? -1f : 1f);
-                    float sy = t.scaleY * zScale * (t.flipY ? -1f : 1f);
+                    float sx = t.scaleX * animScale * zScale * aspect * (t.flipX ? -1f : 1f);
+                    float sy = t.scaleY * animScale * zScale * (t.flipY ? -1f : 1f);
                     Matrix.scaleM(modelMatrix, 0, sx, sy, 1f);
                     Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0);
 
                     // 1. Outside / Center Shadow
                     if (layer.shadow.enabled && layer.shadow.alpha > 0.005f
                             && !"INSIDE".equalsIgnoreCase(layer.shadow.placement)) {
-                        drawEffectRect(shaders, vaoIds[0], mvpMatrix, layer.shadow, t.opacity, pxUnit,
+                        drawEffectRect(shaders, vaoIds[0], mvpMatrix, layer.shadow, animOpacity, pxUnit,
                                 outW, outH, false);
                     }
 
@@ -517,9 +548,10 @@ public final class GlEs32ExportEngine {
                         if (dec != null && dec.prepareFrameAt(t.sourceLocalUs)) {
                             float[] crop = computeCenterCropUv(dec.getDisplayWidth(), dec.getDisplayHeight(), outW, outH);
                             drawOesQuad(shaders, vaoIds[0], dec.oesTextureId, maskTexId,
-                                    mvpMatrix, dec.texMatrix, crop, t.opacity, layer.filter);
+                                    mvpMatrix, dec.texMatrix, crop, animOpacity, layer.filter,
+                                    Math.max(1, dec.getDisplayWidth()), Math.max(1, dec.getDisplayHeight()));
                         } else {
-                            drawAccentFallback(shaders, vaoIds[0], mvpMatrix, layer.accentColorArgb, t.opacity);
+                            drawAccentFallback(shaders, vaoIds[0], mvpMatrix, layer.accentColorArgb, animOpacity);
                         }
                     } else {
                         TextureEntry entry = staticTextures.get(layer.id);
@@ -530,32 +562,33 @@ public final class GlEs32ExportEngine {
                                     ? new float[]{1f, 1f, 0f, 0f}
                                     : computeCenterCropUv(entry.width, entry.height, outW, outH);
                             draw2dQuad(shaders, vaoIds[1], entry.textureId, maskTexId,
-                                    mvpMatrix, identityTexMatrix, crop, t.opacity, layer.filter);
+                                    mvpMatrix, identityTexMatrix, crop, animOpacity, layer.filter,
+                                    Math.max(1, entry.width), Math.max(1, entry.height));
                         } else {
-                            drawAccentFallback(shaders, vaoIds[0], mvpMatrix, layer.accentColorArgb, t.opacity);
+                            drawAccentFallback(shaders, vaoIds[0], mvpMatrix, layer.accentColorArgb, animOpacity);
                         }
                     }
 
                     // 3. Inside Shadow
                     if (layer.shadow.enabled && layer.shadow.alpha > 0.005f
                             && "INSIDE".equalsIgnoreCase(layer.shadow.placement)) {
-                        drawEffectRect(shaders, vaoIds[0], mvpMatrix, layer.shadow, t.opacity, pxUnit,
+                        drawEffectRect(shaders, vaoIds[0], mvpMatrix, layer.shadow, animOpacity, pxUnit,
                                 outW, outH, true);
                     }
 
                     // 4. Border / Stroke
                     if (layer.border.enabled && layer.border.size > 0.05f) {
-                        drawEffectRect(shaders, vaoIds[0], mvpMatrix, layer.border, t.opacity, pxUnit,
+                        drawEffectRect(shaders, vaoIds[0], mvpMatrix, layer.border, animOpacity, pxUnit,
                                 outW, outH, true);
                     }
                     if (layer.stroke.enabled && layer.stroke.size > 0.05f) {
-                        drawEffectRect(shaders, vaoIds[0], mvpMatrix, layer.stroke, t.opacity, pxUnit,
+                        drawEffectRect(shaders, vaoIds[0], mvpMatrix, layer.stroke, animOpacity, pxUnit,
                                 outW, outH, true);
                     }
                 }
 
-                // Stamp exact presentation timestamp & push straight into hardware MediaCodec encoder
-                gl.setPresentationTimeNs(timeUs * 1_000L);
+                // Stamp exact nanosecond presentation timestamp & push straight into MediaCodec encoder
+                gl.setPresentationTimeNs(timeNs);
                 gl.swapBuffers();
 
                 long nowMs = System.currentTimeMillis();
@@ -594,12 +627,15 @@ public final class GlEs32ExportEngine {
                 throw new IllegalStateException("OpenGL ES 3.2 hardware encoder produced zero video frames.");
             }
 
-            // 6. Await parallel audio pipeline & mux into scoped MediaStore
-            if (primaryAudio != null) {
+            // 6. Await parallel multi-track audio mixer pipeline & mux into scoped MediaStore
+            if (hasAudioTracks) {
                 if (listener != null) {
-                    listener.onProgress(0.90f, "Finalizing audio track…", specSummary, totalFrames, totalFrames);
+                    String audioDetail = project.audioLayers.size() > 1
+                            ? "Mixing " + project.audioLayers.size() + " audio tracks…"
+                            : "Finalizing AAC-LC audio…";
+                    listener.onProgress(0.90f, "Audio Mixing & Muxing…", audioDetail, totalFrames, totalFrames);
                 }
-                audioLatch.await(30, TimeUnit.SECONDS);
+                audioLatch.await(45, TimeUnit.SECONDS);
             }
             checkCancelled(cancelled);
 
@@ -609,12 +645,12 @@ public final class GlEs32ExportEngine {
 
             Uri savedUri;
             long savedBytes;
-            if (primaryAudio != null && audioReady.get() && tempAudioFile.exists() && tempAudioFile.length() > 0L) {
-                SavedEntry saved = muxAndSaveToMediaStore(context, tempVideoFile, tempAudioFile, outputFileName);
+            if (hasAudioTracks && audioReady.get() && tempAudioFile.exists() && tempAudioFile.length() > 0L) {
+                SavedEntry saved = muxAndSaveToMediaStore(context, tempVideoFile, tempAudioFile, outputFileName, durationUs, outW, outH);
                 savedUri = saved.uri;
                 savedBytes = saved.sizeBytes;
             } else {
-                SavedEntry saved = saveFileToMediaStore(context, tempVideoFile, outputFileName);
+                SavedEntry saved = saveFileToMediaStore(context, tempVideoFile, outputFileName, durationUs, outW, outH);
                 savedUri = saved.uri;
                 savedBytes = saved.sizeBytes;
             }
@@ -693,15 +729,17 @@ public final class GlEs32ExportEngine {
         }
     }
 
-    // ---- Encoder Selection (Snapdragon / MediaTek tuned, H.264 default / HEVC optional) ----
+    // ---- Encoder Selection (Hardware preferred + automatic Software Fallback) ----
 
     private static final class SelectedEncoder {
         final MediaCodec encoder;
         final String codecName;
+        final boolean isSoftwareFallback;
 
-        SelectedEncoder(MediaCodec encoder, String codecName) {
+        SelectedEncoder(MediaCodec encoder, String codecName, boolean isSoftwareFallback) {
             this.encoder = encoder;
             this.codecName = codecName;
+            this.isSoftwareFallback = isSoftwareFallback;
         }
     }
 
@@ -711,29 +749,38 @@ public final class GlEs32ExportEngine {
     ) throws Exception {
         String mime = config.videoCodecMime;
         MediaCodecInfo[] allInfos = new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos();
-        List<MediaCodecInfo> candidates = new ArrayList<>();
+        List<MediaCodecInfo> hwCandidates = new ArrayList<>();
+        List<MediaCodecInfo> swCandidates = new ArrayList<>();
         for (MediaCodecInfo info : allInfos) {
             if (!info.isEncoder()) continue;
             for (String supported : info.getSupportedTypes()) {
                 if (mime.equalsIgnoreCase(supported)) {
-                    int score = soc.scoreEncoder(info, mime);
-                    if (score > -250) {
-                        candidates.add(info);
+                    if (supportsColorFormatSurface(info, mime)) {
+                        if (info.isSoftwareOnly()) {
+                            swCandidates.add(info);
+                        } else {
+                            hwCandidates.add(info);
+                        }
                     }
                     break;
                 }
             }
         }
-        candidates.sort(Comparator.comparingInt((MediaCodecInfo info) -> soc.scoreEncoder(info, mime)).reversed());
+        hwCandidates.sort(Comparator.comparingInt((MediaCodecInfo info) -> soc.scoreEncoder(info, mime)).reversed());
+        swCandidates.sort(Comparator.comparingInt((MediaCodecInfo info) -> soc.scoreEncoder(info, mime)).reversed());
 
-        if (candidates.isEmpty()) {
+        List<MediaCodecInfo> allCandidates = new ArrayList<>(hwCandidates);
+        allCandidates.addAll(swCandidates);
+
+        if (allCandidates.isEmpty()) {
             String hint = config.isHevc() ? " Try switching codec to H.264 in Export Settings." : "";
-            throw new IllegalStateException("No surface-capable hardware encoder available for "
+            throw new IllegalStateException("No surface-capable encoder available for "
                     + config.getCodecShortLabel() + " (" + mime + ")." + hint);
         }
 
         Throwable lastError = null;
-        for (MediaCodecInfo info : candidates) {
+        for (MediaCodecInfo info : allCandidates) {
+            boolean isSw = info.isSoftwareOnly();
             // Attempt 0: full quality/performance tuned profile (High/Main + VBR + BT.709 + priority 0)
             // Attempt 1: strip profile/level and operating rate hints for strict driver compatibility
             for (int attempt = 0; attempt < 2; attempt++) {
@@ -754,14 +801,14 @@ public final class GlEs32ExportEngine {
                             : MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR;
                     format.setInteger(MediaFormat.KEY_BITRATE_MODE, desiredBitrateMode);
 
-                    if (attempt == 0) {
+                    if (attempt == 0 && !isSw) {
                         format.setInteger(MediaFormat.KEY_PRIORITY, 0);
                         format.setInteger(MediaFormat.KEY_OPERATING_RATE, Math.max(config.frameRate, 60));
                         applyPreferredProfile(info, mime, config, format);
                     }
 
                     codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-                    return new SelectedEncoder(codec, info.getName());
+                    return new SelectedEncoder(codec, info.getName(), isSw);
                 } catch (Throwable t) {
                     lastError = t;
                     if (codec != null) {
@@ -775,6 +822,20 @@ public final class GlEs32ExportEngine {
         }
         throw new IllegalStateException("Failed to configure any " + config.getCodecShortLabel()
                 + " encoder for " + config.widthPx + "×" + config.heightPx + ".", lastError);
+    }
+
+    private static boolean supportsColorFormatSurface(MediaCodecInfo info, String mime) {
+        try {
+            MediaCodecInfo.CodecCapabilities caps = info.getCapabilitiesForType(mime);
+            if (caps == null || caps.colorFormats == null) return false;
+            for (int fmt : caps.colorFormats) {
+                if (fmt == MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
     }
 
     private static void applyPreferredProfile(
@@ -950,13 +1011,15 @@ public final class GlEs32ExportEngine {
         GLES32.glClearColor(Color.red(c) / 255f, Color.green(c) / 255f, Color.blue(c) / 255f, 1f);
         GLES32.glClear(GLES32.GL_COLOR_BUFFER_BIT);
 
-        ProjectSnapshotJson.FilterSpec neutral = new ProjectSnapshotJson.FilterSpec(0f, 1f, 1f, 0f, 0f, false);
+        ProjectSnapshotJson.FilterSpec neutral = new ProjectSnapshotJson.FilterSpec(0f, 1f, 1f, 0f, 0f, 0f, 0f, false);
         if ("IMAGE".equalsIgnoreCase(bg.mode) && bgImageTex != null) {
             float[] crop = computeCenterCropUv(bgImageTex.width, bgImageTex.height, outW, outH);
-            draw2dQuad(shaders, topDownVao, bgImageTex.textureId, 0, identity, identity, crop, 1f, neutral);
+            draw2dQuad(shaders, topDownVao, bgImageTex.textureId, 0, identity, identity, crop, 1f, neutral,
+                    Math.max(1, bgImageTex.width), Math.max(1, bgImageTex.height));
         } else if ("BLUR".equalsIgnoreCase(bg.mode) && blurredBgTex != null) {
             draw2dQuad(shaders, topDownVao, blurredBgTex.textureId, 0, identity, identity,
-                    new float[]{1f, 1f, 0f, 0f}, 1f, neutral);
+                    new float[]{1f, 1f, 0f, 0f}, 1f, neutral,
+                    Math.max(1, blurredBgTex.width), Math.max(1, blurredBgTex.height));
         }
     }
 
@@ -969,11 +1032,13 @@ public final class GlEs32ExportEngine {
             float[] texMatrix,
             float[] uvCrop,
             float opacity,
-            ProjectSnapshotJson.FilterSpec filter
+            ProjectSnapshotJson.FilterSpec filter,
+            int srcWidth,
+            int srcHeight
     ) {
         int p = shaders.prog2d;
         GLES32.glUseProgram(p);
-        bindCommonUniforms(p, mvp, texMatrix, uvCrop, opacity, filter, maskTexId, false);
+        bindCommonUniforms(p, mvp, texMatrix, uvCrop, opacity, filter, maskTexId, false, srcWidth, srcHeight);
         GLES32.glActiveTexture(GLES32.GL_TEXTURE0);
         GLES32.glBindTexture(GLES32.GL_TEXTURE_2D, textureId);
         GLES32.glUniform1i(GLES32.glGetUniformLocation(p, "uTexture"), 0);
@@ -991,11 +1056,13 @@ public final class GlEs32ExportEngine {
             float[] texMatrix,
             float[] uvCrop,
             float opacity,
-            ProjectSnapshotJson.FilterSpec filter
+            ProjectSnapshotJson.FilterSpec filter,
+            int srcWidth,
+            int srcHeight
     ) {
         int p = shaders.progOes;
         GLES32.glUseProgram(p);
-        bindCommonUniforms(p, mvp, texMatrix, uvCrop, opacity, filter, maskTexId, true);
+        bindCommonUniforms(p, mvp, texMatrix, uvCrop, opacity, filter, maskTexId, true, srcWidth, srcHeight);
         GLES32.glActiveTexture(GLES32.GL_TEXTURE0);
         GLES32.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTextureId);
         GLES32.glUniform1i(GLES32.glGetUniformLocation(p, "uOesTexture"), 0);
@@ -1069,7 +1136,9 @@ public final class GlEs32ExportEngine {
             float opacity,
             ProjectSnapshotJson.FilterSpec filter,
             int maskTexId,
-            boolean flipMaskY
+            boolean flipMaskY,
+            int srcWidth,
+            int srcHeight
     ) {
         GLES32.glUniformMatrix4fv(GLES32.glGetUniformLocation(prog, "uMvpMatrix"), 1, false, mvp, 0);
         GLES32.glUniformMatrix4fv(GLES32.glGetUniformLocation(prog, "uTexMatrix"), 1, false, texMatrix, 0);
@@ -1082,6 +1151,10 @@ public final class GlEs32ExportEngine {
         GLES32.glUniform1f(GLES32.glGetUniformLocation(prog, "uWarmShift"), filter.warmth * 0.12f - filter.coolness * 0.10f);
         GLES32.glUniform1f(GLES32.glGetUniformLocation(prog, "uCoolShift"), filter.coolness * 0.12f - filter.warmth * 0.06f);
         GLES32.glUniform1f(GLES32.glGetUniformLocation(prog, "uBlackAndWhite"), filter.blackAndWhite ? 1f : 0f);
+        GLES32.glUniform1f(GLES32.glGetUniformLocation(prog, "uBlur"), Math.max(0f, Math.min(1f, filter.blur)));
+        GLES32.glUniform1f(GLES32.glGetUniformLocation(prog, "uSharpen"), Math.max(0f, Math.min(1f, filter.sharpen)));
+        GLES32.glUniform2f(GLES32.glGetUniformLocation(prog, "uTexelSize"),
+                1f / Math.max(1f, srcWidth), 1f / Math.max(1f, srcHeight));
 
         if (maskTexId > 0) {
             GLES32.glActiveTexture(GLES32.GL_TEXTURE1);
@@ -1120,19 +1193,220 @@ public final class GlEs32ExportEngine {
         }
     }
 
-    private static SavedEntry muxAndSaveToMediaStore(
+    /**
+     * Direct lossless remux / pass-through for a single unedited video clip (PDF Page 16).
+     * Returns {@code null} if the source format/resolution differs from the requested export config.
+     */
+    private static ExportResult tryDirectVideoRemux(
             Context context,
-            File videoFile,
-            File audioFile,
-            String displayName
-    ) throws Exception {
+            ProjectSnapshotJson project,
+            ExportConfigJson config,
+            String outputFileName,
+            long durationUs,
+            AtomicBoolean cancelled,
+            ExportListener listener
+    ) {
+        ProjectSnapshotJson.LayerSpec clip = project.visualLayers.get(0);
+        MediaExtractor extractor = new MediaExtractor();
+        try {
+            Uri srcUri = Uri.parse(clip.mediaUri);
+            extractor.setDataSource(context, srcUri, null);
+            int vTrack = findTrack(extractor, "video/");
+            if (vTrack < 0) return null;
+            MediaFormat vf = extractor.getTrackFormat(vTrack);
+            String vMime = vf.getString(MediaFormat.KEY_MIME);
+            if (vMime == null || !vMime.equalsIgnoreCase(config.videoCodecMime)) return null;
+            int srcW = vf.containsKey(MediaFormat.KEY_WIDTH) ? vf.getInteger(MediaFormat.KEY_WIDTH) : 0;
+            int srcH = vf.containsKey(MediaFormat.KEY_HEIGHT) ? vf.getInteger(MediaFormat.KEY_HEIGHT) : 0;
+            int maxSrc = Math.max(srcW, srcH);
+            int maxReq = Math.max(config.widthPx, config.heightPx);
+            if (Math.abs(maxSrc - maxReq) > 64) return null;
+
+            if (listener != null) {
+                listener.onProgress(0.15f, "Direct Remux (Pass-through)…",
+                        "No effects detected · Lossless copy", 0, 1);
+            }
+            checkCancelled(cancelled);
+
+            int aTrack = project.audioLayers.isEmpty() ? -1 : findTrack(extractor, "audio/");
+            ContentResolver resolver = context.getContentResolver();
+            Uri collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+            ContentValues values = createMediaStoreVideoValues(outputFileName, durationUs, srcW, srcH);
+            Uri outUri = resolver.insert(collection, values);
+            if (outUri == null) return null;
+
+            boolean started = false;
+            int vWritten = 0;
+            long sizeBytes = 0L;
+            MediaMuxer muxer = null;
+            try (ParcelFileDescriptor pfd = resolver.openFileDescriptor(outUri, "rw")) {
+                if (pfd == null) {
+                    resolver.delete(outUri, null, null);
+                    return null;
+                }
+                muxer = new MediaMuxer(pfd.getFileDescriptor(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+                extractor.selectTrack(vTrack);
+                int dstV = muxer.addTrack(vf);
+                int dstA = -1;
+                if (aTrack >= 0) {
+                    extractor.selectTrack(aTrack);
+                    dstA = muxer.addTrack(extractor.getTrackFormat(aTrack));
+                }
+                muxer.start();
+                started = true;
+
+                ByteBuffer buf = ByteBuffer.allocateDirect(1024 * 1024);
+                MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+                long lastVPts = -1L;
+                long lastAPts = -1L;
+                boolean seenVKey = false;
+
+                while (!cancelled.get()) {
+                    int trackIdx = extractor.getSampleTrackIndex();
+                    if (trackIdx < 0) break;
+                    long sampleTime = Math.max(0L, extractor.getSampleTime());
+                    if (sampleTime > clip.endTimeUs + 50_000L) break;
+
+                    buf.clear();
+                    int size = extractor.readSampleData(buf, 0);
+                    if (size < 0) break;
+                    int flags = (extractor.getSampleFlags() & MediaExtractor.SAMPLE_FLAG_SYNC) != 0
+                            ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0;
+
+                    if (trackIdx == vTrack) {
+                        if (!seenVKey && flags == 0) {
+                            extractor.advance();
+                            continue;
+                        }
+                        seenVKey = true;
+                        long pts = sampleTime;
+                        if (lastVPts >= 0L && pts <= lastVPts) pts = lastVPts + 1L;
+                        lastVPts = pts;
+                        info.set(0, size, pts, flags);
+                        muxer.writeSampleData(dstV, buf, info);
+                        vWritten++;
+                        if (listener != null && vWritten % 30 == 0) {
+                            float frac = Math.min(0.95f, Math.max(0.15f, sampleTime / (float) Math.max(1L, durationUs)));
+                            listener.onProgress(frac, "Direct Remux (Pass-through)…",
+                                    "Lossless " + config.getCodecShortLabel() + " copy", vWritten, 0);
+                        }
+                    } else if (trackIdx == aTrack && dstA >= 0) {
+                        long pts = sampleTime;
+                        if (lastAPts >= 0L && pts <= lastAPts) pts = lastAPts + 1L;
+                        lastAPts = pts;
+                        info.set(0, size, pts, flags);
+                        muxer.writeSampleData(dstA, buf, info);
+                    }
+                    if (!extractor.advance()) break;
+                }
+                if (started && vWritten > 0) muxer.stop();
+                muxer.release();
+                muxer = null;
+                sizeBytes = Math.max(1L, pfd.getStatSize());
+            } catch (Throwable t) {
+                if (muxer != null) {
+                    try {
+                        muxer.release();
+                    } catch (Throwable ignored) {
+                    }
+                }
+                try {
+                    resolver.delete(outUri, null, null);
+                } catch (Throwable ignored) {
+                }
+                return null;
+            }
+            if (cancelled.get() || vWritten <= 0) {
+                try {
+                    resolver.delete(outUri, null, null);
+                } catch (Throwable ignored) {
+                }
+                return null;
+            }
+            ContentValues publish = new ContentValues();
+            publish.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            resolver.update(outUri, publish, null, null);
+
+            String specSummary = srcW + " × " + srcH + " · " + config.frameRate + " FPS · "
+                    + config.getCodecShortLabel() + " · Direct Remux";
+            if (listener != null) {
+                listener.onProgress(1.0f, "Saved to Gallery!", outputFileName, vWritten, vWritten);
+            }
+            return new ExportResult(
+                    outUri,
+                    outputFileName,
+                    Environment.DIRECTORY_MOVIES + "/" + GALLERY_ALBUM,
+                    specSummary,
+                    sizeBytes,
+                    "video/mp4",
+                    "direct-remux",
+                    srcW,
+                    srcH,
+                    config.frameRate,
+                    durationUs,
+                    config.getCodecShortLabel()
+            );
+        } catch (Throwable ignored) {
+            return null;
+        } finally {
+            try {
+                extractor.release();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    /**
+     * Copies a MediaStore-exported MP4 into any user-selected Storage Access Framework (SAF) URI.
+     */
+    public static boolean copyExportToSafUri(Context context, Uri sourceUri, Uri targetSafUri) {
+        if (sourceUri == null || targetSafUri == null) return false;
         ContentResolver resolver = context.getContentResolver();
-        Uri collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+        try (java.io.InputStream in = resolver.openInputStream(sourceUri);
+             OutputStream out = resolver.openOutputStream(targetSafUri, "w")) {
+            if (in == null || out == null) return false;
+            byte[] buf = new byte[256 * 1024];
+            int n;
+            while ((n = in.read(buf)) >= 0) {
+                out.write(buf, 0, n);
+            }
+            out.flush();
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static ContentValues createMediaStoreVideoValues(
+            String displayName,
+            long durationUs,
+            int widthPx,
+            int heightPx
+    ) {
         ContentValues values = new ContentValues();
         values.put(MediaStore.MediaColumns.DISPLAY_NAME, displayName);
         values.put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4");
         values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/" + GALLERY_ALBUM);
         values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+        values.put(MediaStore.Video.Media.DURATION, Math.max(0L, durationUs / 1_000L));
+        values.put(MediaStore.Video.Media.WIDTH, widthPx);
+        values.put(MediaStore.Video.Media.HEIGHT, heightPx);
+        values.put(MediaStore.Video.Media.DATE_TAKEN, System.currentTimeMillis());
+        return values;
+    }
+
+    private static SavedEntry muxAndSaveToMediaStore(
+            Context context,
+            File videoFile,
+            File audioFile,
+            String displayName,
+            long durationUs,
+            int widthPx,
+            int heightPx
+    ) throws Exception {
+        ContentResolver resolver = context.getContentResolver();
+        Uri collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+        ContentValues values = createMediaStoreVideoValues(displayName, durationUs, widthPx, heightPx);
 
         Uri uri = resolver.insert(collection, values);
         if (uri == null) {
@@ -1161,15 +1435,14 @@ public final class GlEs32ExportEngine {
     private static SavedEntry saveFileToMediaStore(
             Context context,
             File sourceFile,
-            String displayName
+            String displayName,
+            long durationUs,
+            int widthPx,
+            int heightPx
     ) throws Exception {
         ContentResolver resolver = context.getContentResolver();
         Uri collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
-        ContentValues values = new ContentValues();
-        values.put(MediaStore.MediaColumns.DISPLAY_NAME, displayName);
-        values.put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4");
-        values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/" + GALLERY_ALBUM);
-        values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+        ContentValues values = createMediaStoreVideoValues(displayName, durationUs, widthPx, heightPx);
 
         Uri uri = resolver.insert(collection, values);
         if (uri == null) {

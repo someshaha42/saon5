@@ -12,19 +12,25 @@ import java.io.File;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.ShortBuffer;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Pure Java parallel audio pipeline using {@link MediaExtractor}, {@link MediaCodec},
  * and {@link MediaMuxer}.
  *
- * Uses zero-copy compressed AAC pass-through when the source audio is already MP4-compatible
- * AAC at full volume without fades, and otherwise decodes PCM, applies volume/fade gain,
- * and encodes clean AAC-LC audio.
+ * <ul>
+ *     <li>Zero-copy compressed AAC pass-through when a single track starts at 0 with unity gain and no fades</li>
+ *     <li>Full multi-track PCM decoder, resampler, timeline offset aligner, per-track volume/fade mixer,
+ *     soft-limited stereo sum, and AAC-LC encoder when mixing video audio + background music or applying gain/fades</li>
+ * </ul>
  */
 public final class AudioTrackPipeline {
 
     private static final String AAC_MIME = MediaFormat.MIMETYPE_AUDIO_AAC;
+    private static final int MIX_CHUNK_FRAMES = 4096;
 
     private AudioTrackPipeline() {
     }
@@ -37,35 +43,70 @@ public final class AudioTrackPipeline {
             File outputFile,
             AtomicBoolean cancelled
     ) {
-        if (audioLayer == null || audioLayer.mediaUri == null || audioLayer.audioMuted || audioLayer.audioVolume <= 0.001f) {
-            return false;
-        }
-        Uri uri = Uri.parse(audioLayer.mediaUri);
-        boolean needsProcessing = Math.abs(audioLayer.audioVolume - 1.0f) > 0.02f
-                || audioLayer.audioFadeInSec > 0.01f
-                || audioLayer.audioFadeOutSec > 0.01f;
-
-        if (!needsProcessing) {
-            if (tryDirectAacPassthrough(context, uri, maxDurationUs, outputFile, cancelled)) {
-                return outputFile.exists() && outputFile.length() > 0L;
-            }
-        }
-        if (cancelled.get()) return false;
-
-        boolean reencoded = transcodeToAac(
+        if (audioLayer == null) return false;
+        return prepareMixedAudioM4a(
                 context,
-                uri,
+                Collections.singletonList(audioLayer),
+                config,
                 maxDurationUs,
-                audioLayer.audioVolume,
-                audioLayer.audioFadeInSec,
-                audioLayer.audioFadeOutSec,
-                config.audioBitrateBps,
-                config.audioSampleRateHz,
-                config.audioChannels,
                 outputFile,
                 cancelled
         );
-        return reencoded && outputFile.exists() && outputFile.length() > 0L;
+    }
+
+    /**
+     * Decodes, aligns, applies volume/fade, mixes all active audio tracks onto a single
+     * timeline clock, and encodes clean AAC-LC {@code .m4a}.
+     */
+    public static boolean prepareMixedAudioM4a(
+            Context context,
+            List<ProjectSnapshotJson.LayerSpec> audioLayers,
+            ExportConfigJson config,
+            long maxDurationUs,
+            File outputFile,
+            AtomicBoolean cancelled
+    ) {
+        if (audioLayers == null || audioLayers.isEmpty()) return false;
+
+        List<ProjectSnapshotJson.LayerSpec> active = new ArrayList<>();
+        for (ProjectSnapshotJson.LayerSpec layer : audioLayers) {
+            if (layer == null || layer.mediaUri == null || layer.audioMuted || layer.audioVolume <= 0.001f) {
+                continue;
+            }
+            if (layer.startTimeUs >= maxDurationUs) continue;
+            active.add(layer);
+        }
+        if (active.isEmpty()) return false;
+
+        // Fast path: single audio track at timeline start with no gain or fade adjustments
+        if (active.size() == 1) {
+            ProjectSnapshotJson.LayerSpec solo = active.get(0);
+            boolean needsProcessing = Math.abs(solo.audioVolume - 1.0f) > 0.02f
+                    || solo.audioFadeInSec > 0.01f
+                    || solo.audioFadeOutSec > 0.01f
+                    || solo.startTimeUs > 50_000L;
+            if (!needsProcessing) {
+                Uri uri = Uri.parse(solo.mediaUri);
+                if (tryDirectAacPassthrough(context, uri, maxDurationUs, outputFile, cancelled)) {
+                    return outputFile.exists() && outputFile.length() > 0L;
+                }
+            }
+            if (cancelled.get()) return false;
+        }
+
+        int targetRate = Math.max(22_050, Math.min(96_000, config.audioSampleRateHz));
+        int targetChannels = Math.max(1, Math.min(2, config.audioChannels));
+        boolean mixed = mixAndEncodeAac(
+                context,
+                active,
+                maxDurationUs,
+                config.audioBitrateBps,
+                targetRate,
+                targetChannels,
+                outputFile,
+                cancelled
+        );
+        return mixed && outputFile.exists() && outputFile.length() > 0L;
     }
 
     private static boolean tryDirectAacPassthrough(
@@ -140,27 +181,52 @@ public final class AudioTrackPipeline {
         }
     }
 
-    private static boolean transcodeToAac(
-            Context context,
-            Uri uri,
-            long maxDurationUs,
-            float volume,
-            float fadeInSec,
-            float fadeOutSec,
-            int targetBitrateBps,
-            int targetSampleRateHz,
-            int targetChannels,
-            File outputFile,
-            AtomicBoolean cancelled
-    ) {
-        MediaExtractor extractor = new MediaExtractor();
-        MediaCodec decoder = null;
-        MediaCodec encoder = null;
-        MediaMuxer muxer = null;
-        boolean muxerStarted = false;
-        int samplesWritten = 0;
-        try {
-            extractor.setDataSource(context, uri, null);
+    /**
+     * Streaming per-track decoder that yields normalized PCM frames resampled to
+     * {@code targetSampleRate} and converted to {@code targetChannels} (1 or 2).
+     */
+    private static final class TrackPcmReader {
+        final ProjectSnapshotJson.LayerSpec spec;
+        final long startFrame;
+        final long endFrame;
+        final int targetRate;
+        final int targetChannels;
+        final long fadeInFrames;
+        final long fadeOutFrames;
+
+        private MediaExtractor extractor;
+        private MediaCodec decoder;
+        private int srcRate;
+        private int srcChannels;
+        private boolean inputEos = false;
+        private boolean outputEos = false;
+        private final MediaCodec.BufferInfo decInfo = new MediaCodec.BufferInfo();
+
+        // Resampled float buffer for current decoded PCM chunk (interleaved stereo/mono)
+        private float[] pendingSamples = new float[0];
+        private int pendingReadPos = 0; // in frames
+        private int pendingFrames = 0;
+        private long trackCursorFrame = 0L; // relative to spec.startTimeUs
+
+        TrackPcmReader(
+                Context context,
+                ProjectSnapshotJson.LayerSpec spec,
+                long maxDurationUs,
+                int targetRate,
+                int targetChannels
+        ) throws Exception {
+            this.spec = spec;
+            this.targetRate = targetRate;
+            this.targetChannels = targetChannels;
+            long clampedStartUs = Math.max(0L, spec.startTimeUs);
+            long clampedEndUs = Math.min(maxDurationUs, Math.max(clampedStartUs + 1_000L, spec.endTimeUs));
+            this.startFrame = Math.round((clampedStartUs / 1_000_000.0) * targetRate);
+            this.endFrame = Math.round((clampedEndUs / 1_000_000.0) * targetRate);
+            this.fadeInFrames = Math.round(spec.audioFadeInSec * targetRate);
+            this.fadeOutFrames = Math.round(spec.audioFadeOutSec * targetRate);
+
+            extractor = new MediaExtractor();
+            extractor.setDataSource(context, Uri.parse(spec.mediaUri), null);
             int audioTrack = -1;
             MediaFormat inFormat = null;
             for (int i = 0; i < extractor.getTrackCount(); i++) {
@@ -172,55 +238,82 @@ public final class AudioTrackPipeline {
                     break;
                 }
             }
-            if (audioTrack < 0 || inFormat == null) return false;
+            if (audioTrack < 0 || inFormat == null) {
+                release();
+                throw new IllegalStateException("No audio track found");
+            }
             extractor.selectTrack(audioTrack);
-
-            int srcSampleRate = inFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)
-                    ? inFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE) : targetSampleRateHz;
-            int srcChannels = inFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)
+            srcRate = inFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)
+                    ? inFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE) : targetRate;
+            srcChannels = inFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)
                     ? inFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT) : targetChannels;
-            int encChannels = Math.max(1, Math.min(2, srcChannels));
-
-            String inMime = inFormat.getString(MediaFormat.KEY_MIME);
-            decoder = MediaCodec.createDecoderByType(inMime);
+            String mime = inFormat.getString(MediaFormat.KEY_MIME);
+            decoder = MediaCodec.createDecoderByType(mime);
             decoder.configure(inFormat, null, null, 0);
             decoder.start();
+        }
 
-            MediaFormat outFormat = MediaFormat.createAudioFormat(AAC_MIME, srcSampleRate, encChannels);
-            outFormat.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC);
-            outFormat.setInteger(MediaFormat.KEY_BIT_RATE, targetBitrateBps);
-            outFormat.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16 * 1024);
+        boolean hasAudioAtOrAfter(long globalFrame) {
+            return globalFrame < endFrame && !(outputEos && pendingReadPos >= pendingFrames);
+        }
 
-            encoder = MediaCodec.createEncoderByType(AAC_MIME);
-            encoder.configure(outFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-            encoder.start();
+        /**
+         * Adds this track's gain-adjusted samples into {@code mixAcc} for global frames
+         * {@code [chunkStartFrame, chunkStartFrame + chunkFrames)}.
+         */
+        boolean mixInto(float[] mixAcc, long chunkStartFrame, int chunkFrames, AtomicBoolean cancelled) {
+            long chunkEndFrame = chunkStartFrame + chunkFrames;
+            if (chunkEndFrame <= startFrame || chunkStartFrame >= endFrame) {
+                return false;
+            }
+            boolean wroteAny = false;
+            int startOffset = (int) Math.max(0L, startFrame - chunkStartFrame);
+            int endOffset = (int) Math.min(chunkFrames, endFrame - chunkStartFrame);
 
-            muxer = new MediaMuxer(outputFile.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
-            int dstTrack = -1;
+            for (int i = startOffset; i < endOffset; i++) {
+                if (cancelled.get()) break;
+                if (pendingReadPos >= pendingFrames) {
+                    if (!fillNextChunk()) break;
+                }
+                if (pendingReadPos >= pendingFrames) break;
 
-            MediaCodec.BufferInfo decInfo = new MediaCodec.BufferInfo();
-            MediaCodec.BufferInfo encInfo = new MediaCodec.BufferInfo();
-            boolean extractDone = false;
-            boolean decDone = false;
-            boolean encInputDone = false;
-            boolean encDone = false;
-            long fadeInUs = Math.round(fadeInSec * 1_000_000.0);
-            long fadeOutUs = Math.round(fadeOutSec * 1_000_000.0);
-            long lastEncPts = -1L;
+                float gain = spec.audioVolume;
+                if (fadeInFrames > 0L && trackCursorFrame < fadeInFrames) {
+                    gain *= Math.max(0f, Math.min(1f, trackCursorFrame / (float) fadeInFrames));
+                }
+                long trackDurationFrames = Math.max(1L, endFrame - startFrame);
+                if (fadeOutFrames > 0L && trackCursorFrame > trackDurationFrames - fadeOutFrames) {
+                    long rem = Math.max(0L, trackDurationFrames - trackCursorFrame);
+                    gain *= Math.max(0f, Math.min(1f, rem / (float) fadeOutFrames));
+                }
 
-            while (!encDone && !cancelled.get()) {
-                if (!extractDone) {
-                    int inIdx = decoder.dequeueInputBuffer(4_000L);
+                int srcBase = pendingReadPos * targetChannels;
+                int dstBase = i * targetChannels;
+                for (int ch = 0; ch < targetChannels; ch++) {
+                    mixAcc[dstBase + ch] += pendingSamples[srcBase + ch] * gain;
+                }
+                pendingReadPos++;
+                trackCursorFrame++;
+                wroteAny = true;
+            }
+            return wroteAny;
+        }
+
+        private boolean fillNextChunk() {
+            if (decoder == null || outputEos) return false;
+            for (int attempts = 0; attempts < 64; attempts++) {
+                if (!inputEos) {
+                    int inIdx = decoder.dequeueInputBuffer(2_000L);
                     if (inIdx >= 0) {
                         ByteBuffer inBuf = decoder.getInputBuffer(inIdx);
                         if (inBuf != null) {
                             inBuf.clear();
                             int size = extractor.readSampleData(inBuf, 0);
-                            long pts = Math.max(0L, extractor.getSampleTime());
-                            if (size < 0 || pts > maxDurationUs) {
+                            if (size < 0) {
                                 decoder.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
-                                extractDone = true;
+                                inputEos = true;
                             } else {
+                                long pts = Math.max(0L, extractor.getSampleTime());
                                 decoder.queueInputBuffer(inIdx, 0, size, pts, 0);
                                 extractor.advance();
                             }
@@ -228,61 +321,105 @@ public final class AudioTrackPipeline {
                     }
                 }
 
-                if (!decDone) {
-                    int outIdx = decoder.dequeueOutputBuffer(decInfo, 4_000L);
-                    if (outIdx >= 0) {
-                        boolean isEos = (decInfo.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
-                        ByteBuffer pcm = decoder.getOutputBuffer(outIdx);
-                        if (pcm != null && decInfo.size > 0 && !encInputDone) {
-                            pcm.position(decInfo.offset);
-                            pcm.limit(decInfo.offset + decInfo.size);
-                            byte[] scaled = applyPcmGain(pcm, decInfo.size, decInfo.presentationTimeUs,
-                                    maxDurationUs, volume, fadeInUs, fadeOutUs);
-                            queueEncoderPcm(encoder, scaled, decInfo.presentationTimeUs, false);
-                        }
-                        decoder.releaseOutputBuffer(outIdx, false);
-                        if (isEos) {
-                            decDone = true;
-                            if (!encInputDone) {
-                                queueEncoderPcm(encoder, new byte[0], maxDurationUs, true);
-                                encInputDone = true;
-                            }
-                        }
+                int outIdx = decoder.dequeueOutputBuffer(decInfo, 4_000L);
+                if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    MediaFormat outFmt = decoder.getOutputFormat();
+                    if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                        srcRate = Math.max(8_000, outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE));
                     }
+                    if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                        srcChannels = Math.max(1, outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT));
+                    }
+                    continue;
                 }
-
-                int encOut = encoder.dequeueOutputBuffer(encInfo, 4_000L);
-                if (encOut == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                    if (!muxerStarted) {
-                        dstTrack = muxer.addTrack(encoder.getOutputFormat());
-                        muxer.start();
-                        muxerStarted = true;
+                if (outIdx >= 0) {
+                    boolean isEos = (decInfo.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+                    if (isEos) outputEos = true;
+                    ByteBuffer pcm = decoder.getOutputBuffer(outIdx);
+                    if (pcm != null && decInfo.size > 0) {
+                        pcm.position(decInfo.offset);
+                        pcm.limit(decInfo.offset + decInfo.size);
+                        decodeAndResample(pcm, decInfo.size);
+                        decoder.releaseOutputBuffer(outIdx, false);
+                        if (pendingFrames > 0) return true;
+                    } else {
+                        decoder.releaseOutputBuffer(outIdx, false);
                     }
-                } else if (encOut >= 0) {
-                    boolean isConfig = (encInfo.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0;
-                    boolean isEos = (encInfo.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
-                    if (!isConfig && encInfo.size > 0 && muxerStarted && dstTrack >= 0) {
-                        ByteBuffer encoded = encoder.getOutputBuffer(encOut);
-                        if (encoded != null) {
-                            long pts = Math.max(0L, encInfo.presentationTimeUs);
-                            if (lastEncPts >= 0L && pts <= lastEncPts) pts = lastEncPts + 1L;
-                            lastEncPts = pts;
-                            encInfo.presentationTimeUs = pts;
-                            encoded.position(encInfo.offset);
-                            encoded.limit(encInfo.offset + encInfo.size);
-                            muxer.writeSampleData(dstTrack, encoded, encInfo);
-                            samplesWritten++;
-                        }
-                    }
-                    encoder.releaseOutputBuffer(encOut, false);
-                    if (isEos) encDone = true;
+                    if (isEos) return false;
                 }
             }
-            return !cancelled.get() && samplesWritten > 0;
-        } catch (Throwable ignored) {
             return false;
-        } finally {
-            safeRelease(extractor);
+        }
+
+        private void decodeAndResample(ByteBuffer src, int byteSize) {
+            byte[] raw = new byte[byteSize];
+            src.get(raw);
+            ShortBuffer sb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer();
+            int totalShorts = sb.limit();
+            int srcFrames = totalShorts / Math.max(1, srcChannels);
+            if (srcFrames <= 0) {
+                pendingFrames = 0;
+                pendingReadPos = 0;
+                return;
+            }
+
+            if (srcRate == targetRate) {
+                int needed = srcFrames * targetChannels;
+                if (pendingSamples.length < needed) pendingSamples = new float[needed];
+                for (int f = 0; f < srcFrames; f++) {
+                    if (targetChannels == 1) {
+                        float sum = 0f;
+                        for (int ch = 0; ch < srcChannels; ch++) {
+                            sum += sb.get(f * srcChannels + ch) / 32768f;
+                        }
+                        pendingSamples[f] = sum / srcChannels;
+                    } else {
+                        float left = sb.get(f * srcChannels) / 32768f;
+                        float right = srcChannels > 1 ? (sb.get(f * srcChannels + 1) / 32768f) : left;
+                        pendingSamples[f * 2] = left;
+                        pendingSamples[f * 2 + 1] = right;
+                    }
+                }
+                pendingFrames = srcFrames;
+                pendingReadPos = 0;
+            } else {
+                // Linear resampling from srcRate to targetRate
+                double ratio = targetRate / (double) srcRate;
+                int outFrames = Math.max(1, (int) Math.round(srcFrames * ratio));
+                int needed = outFrames * targetChannels;
+                if (pendingSamples.length < needed) pendingSamples = new float[needed];
+                for (int of = 0; of < outFrames; of++) {
+                    double srcPos = of / ratio;
+                    int i0 = Math.min(srcFrames - 1, (int) Math.floor(srcPos));
+                    int i1 = Math.min(srcFrames - 1, i0 + 1);
+                    float frac = (float) (srcPos - i0);
+                    if (targetChannels == 1) {
+                        float s0 = readMono(sb, i0, srcChannels);
+                        float s1 = readMono(sb, i1, srcChannels);
+                        pendingSamples[of] = s0 + (s1 - s0) * frac;
+                    } else {
+                        float l0 = sb.get(i0 * srcChannels) / 32768f;
+                        float l1 = sb.get(i1 * srcChannels) / 32768f;
+                        float r0 = srcChannels > 1 ? (sb.get(i0 * srcChannels + 1) / 32768f) : l0;
+                        float r1 = srcChannels > 1 ? (sb.get(i1 * srcChannels + 1) / 32768f) : l1;
+                        pendingSamples[of * 2] = l0 + (l1 - l0) * frac;
+                        pendingSamples[of * 2 + 1] = r0 + (r1 - r0) * frac;
+                    }
+                }
+                pendingFrames = outFrames;
+                pendingReadPos = 0;
+            }
+        }
+
+        private static float readMono(ShortBuffer sb, int frame, int channels) {
+            float sum = 0f;
+            for (int ch = 0; ch < channels; ch++) {
+                sum += sb.get(frame * channels + ch) / 32768f;
+            }
+            return sum / channels;
+        }
+
+        void release() {
             if (decoder != null) {
                 try {
                     decoder.stop();
@@ -292,6 +429,153 @@ public final class AudioTrackPipeline {
                     decoder.release();
                 } catch (Throwable ignored) {
                 }
+                decoder = null;
+            }
+            if (extractor != null) {
+                safeRelease(extractor);
+                extractor = null;
+            }
+        }
+    }
+
+    private static boolean mixAndEncodeAac(
+            Context context,
+            List<ProjectSnapshotJson.LayerSpec> activeLayers,
+            long maxDurationUs,
+            int targetBitrateBps,
+            int targetSampleRateHz,
+            int targetChannels,
+            File outputFile,
+            AtomicBoolean cancelled
+    ) {
+        List<TrackPcmReader> readers = new ArrayList<>();
+        MediaCodec encoder = null;
+        MediaMuxer muxer = null;
+        boolean muxerStarted = false;
+        int samplesWritten = 0;
+
+        try {
+            for (ProjectSnapshotJson.LayerSpec layer : activeLayers) {
+                if (cancelled.get()) return false;
+                try {
+                    readers.add(new TrackPcmReader(context, layer, maxDurationUs, targetSampleRateHz, targetChannels));
+                } catch (Throwable ignored) {
+                    // Skip unreadable/video-without-audio tracks cleanly
+                }
+            }
+            if (readers.isEmpty()) return false;
+
+            MediaFormat outFormat = MediaFormat.createAudioFormat(AAC_MIME, targetSampleRateHz, targetChannels);
+            outFormat.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC);
+            outFormat.setInteger(MediaFormat.KEY_BIT_RATE, targetBitrateBps);
+            outFormat.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, MIX_CHUNK_FRAMES * targetChannels * 2);
+
+            encoder = MediaCodec.createEncoderByType(AAC_MIME);
+            encoder.configure(outFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+            encoder.start();
+
+            muxer = new MediaMuxer(outputFile.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+            int dstTrack = -1;
+            MediaCodec.BufferInfo encInfo = new MediaCodec.BufferInfo();
+            long lastEncPts = -1L;
+
+            long totalTimelineFrames = Math.max(1L, Math.round((maxDurationUs / 1_000_000.0) * targetSampleRateHz));
+            long globalFrame = 0L;
+            float[] mixAcc = new float[MIX_CHUNK_FRAMES * targetChannels];
+            byte[] pcmOut = new byte[MIX_CHUNK_FRAMES * targetChannels * 2];
+            boolean encInputDone = false;
+            boolean encDone = false;
+
+            while (!encDone && !cancelled.get()) {
+                if (!encInputDone) {
+                    int remainingFrames = (int) Math.min(MIX_CHUNK_FRAMES, totalTimelineFrames - globalFrame);
+                    if (remainingFrames <= 0) {
+                        queueEncoderPcm(encoder, new byte[0], maxDurationUs, true);
+                        encInputDone = true;
+                    } else {
+                        int activeSamples = remainingFrames * targetChannels;
+                        for (int i = 0; i < activeSamples; i++) mixAcc[i] = 0f;
+
+                        boolean anyReaderAlive = false;
+                        for (TrackPcmReader reader : readers) {
+                            if (reader.hasAudioAtOrAfter(globalFrame)) {
+                                anyReaderAlive = true;
+                                reader.mixInto(mixAcc, globalFrame, remainingFrames, cancelled);
+                            }
+                        }
+
+                        if (!anyReaderAlive && globalFrame > 0L) {
+                            queueEncoderPcm(encoder, new byte[0], (globalFrame * 1_000_000L) / targetSampleRateHz, true);
+                            encInputDone = true;
+                        } else {
+                            // Soft-limit & quantize float mix to 16-bit little-endian PCM
+                            int byteCount = activeSamples * 2;
+                            ShortBuffer sb = ByteBuffer.wrap(pcmOut, 0, byteCount)
+                                    .order(ByteOrder.LITTLE_ENDIAN)
+                                    .asShortBuffer();
+                            for (int i = 0; i < activeSamples; i++) {
+                                float v = mixAcc[i];
+                                if (v > 0.95f || v < -0.95f) {
+                                    // Smooth soft clipping to prevent harsh distortion when summing multiple tracks
+                                    v = (float) Math.tanh(v);
+                                }
+                                int s = Math.round(v * 32767f);
+                                if (s > Short.MAX_VALUE) s = Short.MAX_VALUE;
+                                else if (s < Short.MIN_VALUE) s = Short.MIN_VALUE;
+                                sb.put(i, (short) s);
+                            }
+                            long ptsUs = (globalFrame * 1_000_000L) / targetSampleRateHz;
+                            byte[] chunkBytes = (byteCount == pcmOut.length)
+                                    ? pcmOut
+                                    : java.util.Arrays.copyOf(pcmOut, byteCount);
+                            queueEncoderPcm(encoder, chunkBytes, ptsUs, false);
+                            globalFrame += remainingFrames;
+                        }
+                    }
+                }
+
+                // Drain encoded AAC output buffers
+                int drainLoops = encInputDone ? 16 : 4;
+                for (int d = 0; d < drainLoops; d++) {
+                    int encOut = encoder.dequeueOutputBuffer(encInfo, encInputDone ? 8_000L : 2_000L);
+                    if (encOut == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        if (!muxerStarted) {
+                            dstTrack = muxer.addTrack(encoder.getOutputFormat());
+                            muxer.start();
+                            muxerStarted = true;
+                        }
+                    } else if (encOut >= 0) {
+                        boolean isConfig = (encInfo.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0;
+                        boolean isEos = (encInfo.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+                        if (!isConfig && encInfo.size > 0 && muxerStarted && dstTrack >= 0) {
+                            ByteBuffer encoded = encoder.getOutputBuffer(encOut);
+                            if (encoded != null) {
+                                long pts = Math.max(0L, encInfo.presentationTimeUs);
+                                if (lastEncPts >= 0L && pts <= lastEncPts) pts = lastEncPts + 1L;
+                                lastEncPts = pts;
+                                encInfo.presentationTimeUs = pts;
+                                encoded.position(encInfo.offset);
+                                encoded.limit(encInfo.offset + encInfo.size);
+                                muxer.writeSampleData(dstTrack, encoded, encInfo);
+                                samplesWritten++;
+                            }
+                        }
+                        encoder.releaseOutputBuffer(encOut, false);
+                        if (isEos) {
+                            encDone = true;
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                }
+            }
+            return !cancelled.get() && samplesWritten > 0;
+        } catch (Throwable ignored) {
+            return false;
+        } finally {
+            for (TrackPcmReader reader : readers) {
+                reader.release();
             }
             if (encoder != null) {
                 try {
@@ -318,44 +602,18 @@ public final class AudioTrackPipeline {
         }
     }
 
-    private static byte[] applyPcmGain(
-            ByteBuffer src,
-            int byteSize,
-            long ptsUs,
-            long maxDurationUs,
-            float volume,
-            long fadeInUs,
-            long fadeOutUs
-    ) {
-        byte[] data = new byte[byteSize];
-        src.get(data);
-        float gain = volume;
-        if (fadeInUs > 0L && ptsUs < fadeInUs) {
-            gain *= Math.max(0f, Math.min(1f, ptsUs / (float) fadeInUs));
-        }
-        if (fadeOutUs > 0L && ptsUs > maxDurationUs - fadeOutUs) {
-            long rem = Math.max(0L, maxDurationUs - ptsUs);
-            gain *= Math.max(0f, Math.min(1f, rem / (float) fadeOutUs));
-        }
-        if (Math.abs(gain - 1.0f) < 0.005f) {
-            return data;
-        }
-        ShortBuffer sb = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer();
-        for (int i = 0; i < sb.limit(); i++) {
-            int scaled = Math.round(sb.get(i) * gain);
-            if (scaled > Short.MAX_VALUE) scaled = Short.MAX_VALUE;
-            else if (scaled < Short.MIN_VALUE) scaled = Short.MIN_VALUE;
-            sb.put(i, (short) scaled);
-        }
-        return data;
-    }
-
     private static void queueEncoderPcm(MediaCodec encoder, byte[] pcm, long ptsUs, boolean eos) {
         int offset = 0;
         int len = pcm.length;
+        int spins = 0;
         do {
             int inIdx = encoder.dequeueInputBuffer(8_000L);
-            if (inIdx < 0) continue;
+            if (inIdx < 0) {
+                spins++;
+                if (spins > 120) return;
+                continue;
+            }
+            spins = 0;
             ByteBuffer buf = encoder.getInputBuffer(inIdx);
             if (buf == null) continue;
             buf.clear();

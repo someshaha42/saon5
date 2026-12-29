@@ -335,6 +335,8 @@ object GlEs32ExportBridge {
                 put("accentColorArgb", layer.accentColorHex)
                 put("hasShapeMask", hasShapeMask)
                 put("hasEraserMask", hasBrushErase)
+                put("hasSpeedEdit", hasSpeedEdit)
+                put("textAnimation", layer.textStyle?.animation?.name ?: "NONE")
 
                 put("audio", JSONObject().apply {
                     put("volume", layer.audio.volume.toDouble())
@@ -366,6 +368,8 @@ object GlEs32ExportBridge {
                     put("saturation", f.saturation.toDouble())
                     put("warmth", f.warmth.toDouble())
                     put("coolness", f.coolness.toDouble())
+                    put("blur", f.blur.toDouble())
+                    put("sharpen", f.sharpen.toDouble())
                     put("blackAndWhite", f.blackAndWhite)
                 })
 

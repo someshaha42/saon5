@@ -83,4 +83,8 @@
     <string name="export_resolution_label">Resolution</string>
     <string name="export_fps_label">Frame Rate</string>
     <string name="export_quality_label">Quality Preset</string>
+    <string name="export_save_folder">Save to Folder</string>
+    <string name="export_bitrate_slider_label">Quality &amp; Bitrate</string>
+    <string name="export_low_label">Low</string>
+    <string name="export_high_label">High</string>
 </resources>

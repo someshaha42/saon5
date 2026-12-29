@@ -45,12 +45,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -60,7 +64,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -155,6 +161,7 @@ fun ProjectSettingsExportPanel(
     customWidth: Int,
     customHeight: Int,
     canvasBackground: CanvasBackgroundSettings,
+    projectDurationUs: Long = 5_000_000L,
     exportState: ExportState = ExportState.Idle,
     onUpdateConfig: (ProjectExportConfig) -> Unit,
     onSelectAspectRatio: (AspectRatioPreset) -> Unit,
@@ -168,7 +175,22 @@ fun ProjectSettingsExportPanel(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var safSaveStatus by remember { mutableStateOf<String?>(null) }
     val activeScreenState = if (mode == ProjectPanelMode.EDITOR_EXPORT) exportState else ExportState.Idle
+    val pendingSafSourceUri = (activeScreenState as? ExportState.Success)?.uri
+    val safLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("video/mp4")
+    ) { targetUri ->
+        val src = pendingSafSourceUri
+        if (targetUri != null && src != null) {
+            safSaveStatus = "Saving copy…"
+            scope.launch {
+                val ok = ProjectMediaExporter.copyExportToSafUri(context, src, targetUri)
+                safSaveStatus = if (ok) "Saved copy to chosen folder" else "Could not save to chosen folder"
+            }
+        }
+    }
 
     val headerTitle = when (activeScreenState) {
         is ExportState.Running -> stringResource(R.string.export_processing_title)
@@ -309,6 +331,7 @@ fun ProjectSettingsExportPanel(
                             customWidth = customWidth,
                             customHeight = customHeight,
                             canvasBackground = canvasBackground,
+                            projectDurationUs = projectDurationUs,
                             onUpdateConfig = onUpdateConfig,
                             onSelectAspectRatio = onSelectAspectRatio,
                             onApplyCustomAspectRatio = onApplyCustomAspectRatio,
@@ -321,12 +344,14 @@ fun ProjectSettingsExportPanel(
                         ExportProcessingScreen(
                             state = currentState,
                             codecLabel = config.codecShortLabel,
+                            fps = config.frameRate,
                             onCancel = onCancelExport
                         )
                     }
                     is ExportState.Success -> {
                         ExportCompleteScreen(
                             state = currentState,
+                            safSaveStatus = safSaveStatus,
                             onOpenGallery = {
                                 currentState.uri?.let { uri ->
                                     ProjectMediaExporter.openExportedMedia(context, uri, currentState.mimeType)
@@ -337,8 +362,16 @@ fun ProjectSettingsExportPanel(
                                     ProjectMediaExporter.shareExportedMedia(context, uri, currentState.mimeType)
                                 }
                             },
-                            onBackToSettings = onResetExportState,
+                            onSaveToFolder = {
+                                safSaveStatus = null
+                                safLauncher.launch(currentState.displayName)
+                            },
+                            onBackToSettings = {
+                                safSaveStatus = null
+                                onResetExportState()
+                            },
                             onDone = {
+                                safSaveStatus = null
                                 onResetExportState()
                                 onDismiss()
                             }
@@ -365,6 +398,7 @@ private fun SettingsAndExportSetupContent(
     customWidth: Int,
     customHeight: Int,
     canvasBackground: CanvasBackgroundSettings,
+    projectDurationUs: Long = 5_000_000L,
     onUpdateConfig: (ProjectExportConfig) -> Unit,
     onSelectAspectRatio: (AspectRatioPreset) -> Unit,
     onApplyCustomAspectRatio: (Int, Int) -> Unit,
@@ -598,6 +632,7 @@ private fun SettingsAndExportSetupContent(
                     }
                     GpuExportEngineCard(
                         config = config,
+                        projectDurationUs = projectDurationUs,
                         hardwareStatus = hardwareStatus,
                         onUpdateConfig = onUpdateConfig
                     )
@@ -691,6 +726,7 @@ private fun SettingsAndExportSetupContent(
 private fun ExportProcessingScreen(
     state: ExportState.Running,
     codecLabel: String = "H.264",
+    fps: Int = 30,
     onCancel: () -> Unit
 ) {
     val animatedProgress by animateFloatAsState(
@@ -837,7 +873,7 @@ private fun ExportProcessingScreen(
                             fontSize = 11.sp
                         )
                         Text(
-                            text = "$percentInt% complete",
+                            text = "${ProjectMediaExporter.formatFrameIntervalMs(fps)}/frame · $percentInt%",
                             color = AccentYellow,
                             fontFamily = JetBrainsMonoFont,
                             fontSize = 11.sp
@@ -845,6 +881,12 @@ private fun ExportProcessingScreen(
                     }
                 }
             }
+
+            // Live Export Pipeline Stage Strip matching PDF architecture diagram
+            ExportPipelineStageStrip(
+                progress = animatedProgress,
+                stageLabel = state.stageLabel
+            )
         }
 
         Column(
@@ -883,10 +925,73 @@ private fun ExportProcessingScreen(
 }
 
 @Composable
+private fun ExportPipelineStageStrip(
+    progress: Float,
+    stageLabel: String
+) {
+    val stages = listOf("Config", "Decode", "GPU", "Encode", "Mux", "Save")
+    val activeIdx = when {
+        stageLabel.contains("Remux", ignoreCase = true) -> 4
+        stageLabel.contains("Saving", ignoreCase = true) || progress >= 0.94f -> 5
+        stageLabel.contains("Mux", ignoreCase = true) || stageLabel.contains("Audio", ignoreCase = true) || progress >= 0.88f -> 4
+        stageLabel.contains("Encoding", ignoreCase = true) || progress >= 0.14f -> 3
+        stageLabel.contains("Initializing", ignoreCase = true) || progress >= 0.04f -> 1
+        else -> 0
+    }
+    Row(
+        modifier = Modifier
+            .widthIn(max = 420.dp)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(SectionCardBg)
+            .border(1.dp, CardBorder, RoundedCornerShape(12.dp))
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        stages.forEachIndexed { idx, label ->
+            val isDone = idx < activeIdx
+            val isActive = idx == activeIdx
+            val dotColor = when {
+                isDone -> AccentGreen
+                isActive -> AccentYellow
+                else -> CardBorder
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(if (isActive) 10.dp else 8.dp)
+                        .clip(CircleShape)
+                        .background(dotColor)
+                )
+                Text(
+                    text = label,
+                    color = when {
+                        isDone -> AccentGreen
+                        isActive -> TextLight
+                        else -> TextMutedHex
+                    },
+                    fontFamily = JetBrainsMonoFont,
+                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                    fontSize = 9.sp,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun ExportCompleteScreen(
     state: ExportState.Success,
+    safSaveStatus: String? = null,
     onOpenGallery: () -> Unit,
     onShare: () -> Unit,
+    onSaveToFolder: () -> Unit,
     onBackToSettings: () -> Unit,
     onDone: () -> Unit
 ) {
@@ -1073,6 +1178,38 @@ private fun ExportCompleteScreen(
                         Spacer(Modifier.width(6.dp))
                         Text(stringResource(R.string.export_share), fontFamily = InterFont, fontWeight = FontWeight.SemiBold)
                     }
+                }
+
+                // Storage Access Framework (SAF) custom folder save button (PDF Pages 14 & 18)
+                OutlinedButton(
+                    onClick = onSaveToFolder,
+                    shape = RoundedCornerShape(14.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, CardBorder),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = TextLight),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("export_saf_save_button")
+                ) {
+                    Icon(AppIcons.Home.folderOpen, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.export_save_folder),
+                        fontFamily = InterFont,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp
+                    )
+                }
+
+                if (!safSaveStatus.isNullOrBlank()) {
+                    Text(
+                        text = safSaveStatus,
+                        color = if (safSaveStatus.startsWith("Saved")) AccentGreen else TextDim,
+                        fontFamily = JetBrainsMonoFont,
+                        fontSize = 11.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
 
@@ -1615,10 +1752,16 @@ private fun CheckeredIntensitySlider(
 @Composable
 private fun GpuExportEngineCard(
     config: ProjectExportConfig,
+    projectDurationUs: Long = 5_000_000L,
     hardwareStatus: GlEs32ExportBridge.HardwareStatus?,
     onUpdateConfig: (ProjectExportConfig) -> Unit
 ) {
     val palette = com.example.ui.theme.LocalS5Palette.current
+    val context = LocalContext.current
+    val freeBytes = remember { ProjectMediaExporter.queryFreeStorageBytes(context) }
+    val estimatedBytes = remember(projectDurationUs, config.videoBitrateMbps, config.audioBitrateKbps) {
+        ProjectMediaExporter.estimateFileSizeBytes(projectDurationUs, config.videoBitrateMbps, config.audioBitrateKbps)
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1737,7 +1880,7 @@ private fun GpuExportEngineCard(
             }
         }
 
-        // Resolution
+        // Resolution (480p, 720p, 1080p, 1440p, 4K matching PDF Page 3)
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
                 text = stringResource(R.string.export_resolution_label),
@@ -1749,12 +1892,14 @@ private fun GpuExportEngineCard(
             val currentShort = minOf(config.widthPx, config.heightPx)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 listOf(
-                    Triple("720p", 1280 to 720, currentShort <= 800),
-                    Triple("1080p", 1920 to 1080, currentShort in 801..1400),
-                    Triple("4K", 3840 to 2160, currentShort > 1400)
+                    Triple("480p", 854 to 480, currentShort <= 560),
+                    Triple("720p", 1280 to 720, currentShort in 561..880),
+                    Triple("1080p", 1920 to 1080, currentShort in 881..1260),
+                    Triple("1440p", 2560 to 1440, currentShort in 1261..1800),
+                    Triple("4K", 3840 to 2160, currentShort > 1800)
                 ).forEach { (label, dims, selected) ->
                     ExportOptionChip(
                         label = label,
@@ -1772,20 +1917,32 @@ private fun GpuExportEngineCard(
             }
         }
 
-        // Frame Rate
+        // Frame Rate (24, 30, 50, 60 FPS with exact Frame Interval matching PDF Pages 3 & 11)
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                text = stringResource(R.string.export_fps_label),
-                color = TextDim,
-                fontFamily = InterFont,
-                fontWeight = FontWeight.Medium,
-                fontSize = 12.sp
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.export_fps_label),
+                    color = TextDim,
+                    fontFamily = InterFont,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 12.sp
+                )
+                Text(
+                    text = "Interval: ${ProjectMediaExporter.formatFrameIntervalMs(config.frameRate)}",
+                    color = AccentYellow,
+                    fontFamily = JetBrainsMonoFont,
+                    fontSize = 10.sp
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                listOf(24, 30, 60).forEach { fps ->
+                listOf(24, 30, 50, 60).forEach { fps ->
                     ExportOptionChip(
                         label = "$fps FPS",
                         selected = config.frameRate == fps,
@@ -1830,6 +1987,75 @@ private fun GpuExportEngineCard(
                         }
                     )
                 }
+            }
+        }
+
+        // Quality / Bitrate Slider + Estimated Size & Free Storage (matching PDF Page 3)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(InlineEditorBg)
+                .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.export_bitrate_slider_label),
+                    color = TextDim,
+                    fontFamily = InterFont,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 11.5.sp
+                )
+                Text(
+                    text = "Bitrate: ${config.videoBitrateLabel}",
+                    color = AccentYellow,
+                    fontFamily = JetBrainsMonoFont,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.sp
+                )
+            }
+            Slider(
+                value = config.videoBitrateMbps.coerceIn(1f, 50f),
+                onValueChange = { mbps ->
+                    val snapped = ((mbps * 2f).roundToInt() / 2f).coerceIn(1f, 50f)
+                    onUpdateConfig(config.copy(videoBitrateMbps = snapped))
+                },
+                valueRange = 1f..50f,
+                colors = SliderDefaults.colors(
+                    thumbColor = AccentYellow,
+                    activeTrackColor = AccentYellow,
+                    inactiveTrackColor = ControlBg
+                ),
+                modifier = Modifier.testTag("export_bitrate_slider")
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = stringResource(R.string.export_low_label),
+                    color = TextMutedHex,
+                    fontFamily = JetBrainsMonoFont,
+                    fontSize = 10.sp
+                )
+                Text(
+                    text = "about ${ProjectMediaExporter.formatFileSize(estimatedBytes)} · ${ProjectMediaExporter.formatStorageSize(freeBytes)}",
+                    color = TextDim,
+                    fontFamily = JetBrainsMonoFont,
+                    fontSize = 10.sp
+                )
+                Text(
+                    text = stringResource(R.string.export_high_label),
+                    color = TextMutedHex,
+                    fontFamily = JetBrainsMonoFont,
+                    fontSize = 10.sp
+                )
             }
         }
 

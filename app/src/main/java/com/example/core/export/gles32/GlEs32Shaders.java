@@ -44,6 +44,31 @@ public final class GlEs32Shaders {
                     + "    rgb.b += uCoolShift;\n"
                     + "    rgb = clamp(rgb, 0.0, 1.0);\n";
 
+    private static String blurSharpenSampleBlock(String samplerName) {
+        return "    vec4 c = texture(" + samplerName + ", vTexCoord);\n"
+                + "    if (uBlur > 0.01) {\n"
+                + "        vec2 r = uTexelSize * (1.0 + uBlur * 6.0);\n"
+                + "        vec4 acc = c * 0.22;\n"
+                + "        acc += texture(" + samplerName + ", vTexCoord + vec2( r.x,  0.0)) * 0.12;\n"
+                + "        acc += texture(" + samplerName + ", vTexCoord + vec2(-r.x,  0.0)) * 0.12;\n"
+                + "        acc += texture(" + samplerName + ", vTexCoord + vec2( 0.0,  r.y)) * 0.12;\n"
+                + "        acc += texture(" + samplerName + ", vTexCoord + vec2( 0.0, -r.y)) * 0.12;\n"
+                + "        acc += texture(" + samplerName + ", vTexCoord + vec2( r.x,  r.y) * 0.75) * 0.075;\n"
+                + "        acc += texture(" + samplerName + ", vTexCoord + vec2(-r.x,  r.y) * 0.75) * 0.075;\n"
+                + "        acc += texture(" + samplerName + ", vTexCoord + vec2( r.x, -r.y) * 0.75) * 0.075;\n"
+                + "        acc += texture(" + samplerName + ", vTexCoord + vec2(-r.x, -r.y) * 0.75) * 0.075;\n"
+                + "        c = acc;\n"
+                + "    } else if (uSharpen > 0.01) {\n"
+                + "        vec2 r = uTexelSize * 1.15;\n"
+                + "        vec3 n = texture(" + samplerName + ", vTexCoord + vec2( 0.0,  r.y)).rgb;\n"
+                + "        vec3 s = texture(" + samplerName + ", vTexCoord + vec2( 0.0, -r.y)).rgb;\n"
+                + "        vec3 e = texture(" + samplerName + ", vTexCoord + vec2( r.x,  0.0)).rgb;\n"
+                + "        vec3 w = texture(" + samplerName + ", vTexCoord + vec2(-r.x,  0.0)).rgb;\n"
+                + "        vec3 edge = c.rgb * 4.0 - (n + s + e + w);\n"
+                + "        c.rgb = clamp(c.rgb + edge * (uSharpen * 0.55), 0.0, 1.0);\n"
+                + "    }\n";
+    }
+
     public static final String FRAG_TEX_2D =
             "#version 320 es\n"
                     + "precision highp float;\n"
@@ -60,9 +85,12 @@ public final class GlEs32Shaders {
                     + "uniform float uWarmShift;\n"
                     + "uniform float uCoolShift;\n"
                     + "uniform float uBlackAndWhite;\n"
+                    + "uniform float uBlur;\n"
+                    + "uniform float uSharpen;\n"
+                    + "uniform vec2 uTexelSize;\n"
                     + "out vec4 fragColor;\n"
                     + "void main() {\n"
-                    + "    vec4 c = texture(uTexture, vTexCoord);\n"
+                    + blurSharpenSampleBlock("uTexture")
                     + COLOR_GRADE_BLOCK
                     + "    vec2 mUv = vec2(vMaskCoord.x, uFlipMaskY > 0.5 ? (1.0 - vMaskCoord.y) : vMaskCoord.y);\n"
                     + "    float maskA = (uHasMask > 0.5) ? texture(uMaskTexture, mUv).a : 1.0;\n"
@@ -87,9 +115,12 @@ public final class GlEs32Shaders {
                     + "uniform float uWarmShift;\n"
                     + "uniform float uCoolShift;\n"
                     + "uniform float uBlackAndWhite;\n"
+                    + "uniform float uBlur;\n"
+                    + "uniform float uSharpen;\n"
+                    + "uniform vec2 uTexelSize;\n"
                     + "out vec4 fragColor;\n"
                     + "void main() {\n"
-                    + "    vec4 c = texture(uOesTexture, vTexCoord);\n"
+                    + blurSharpenSampleBlock("uOesTexture")
                     + COLOR_GRADE_BLOCK
                     + "    vec2 mUv = vec2(vMaskCoord.x, uFlipMaskY > 0.5 ? (1.0 - vMaskCoord.y) : vMaskCoord.y);\n"
                     + "    float maskA = (uHasMask > 0.5) ? texture(uMaskTexture, mUv).a : 1.0;\n"
