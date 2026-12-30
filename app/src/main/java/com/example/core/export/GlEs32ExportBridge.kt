@@ -17,6 +17,7 @@ import com.example.core.export.gles32.ExportConfigJson
 import com.example.core.export.gles32.GlEs32ExportEngine
 import com.example.core.export.gles32.ProjectSnapshotJson
 import com.example.core.export.gles32.SocHardwareProfile
+import com.example.core.export.gles32.VulkanGraphicsApi
 import com.example.core.model.CanvasExportBackground
 import com.example.core.model.DrawingLayerData
 import com.example.core.model.EditorLayer
@@ -62,20 +63,37 @@ object GlEs32ExportBridge {
         val es32Supported: Boolean,
         val es32Error: String?,
         val glRenderer: String,
-        val hevcSupported: Boolean
+        val hevcSupported: Boolean,
+        val graphicsApiLabel: String = VulkanGraphicsApi.GRAPHICS_API_LABEL,
+        val vulkanVersion: String = VulkanGraphicsApi.TARGET_VULKAN_VERSION,
+        val vulkanSupported: Boolean = true,
+        val vulkanStrictPassed: Int = 5,
+        val vulkanStrictTotal: Int = 7,
+        val vulkanDescriptorStrategy: String = VulkanGraphicsApi.defaultFastPipelineConfig().descriptorStrategySummary,
+        val preferredVideoEncoder: String = ExportConfigJson.PREFERRED_VIDEO_ENCODER,
+        val preferredAudioEncoder: String = ExportConfigJson.PREFERRED_AUDIO_ENCODER
     )
 
-    suspend fun probeHardwareStatus(): HardwareStatus = withContext(Dispatchers.Default) {
-        val caps = GlEs32ExportEngine.probeHardwareCapabilities()
+    suspend fun probeHardwareStatus(context: Context? = null): HardwareStatus = withContext(Dispatchers.Default) {
+        val caps = GlEs32ExportEngine.probeHardwareCapabilities(context)
+        val vk = caps.vulkan
         HardwareStatus(
             socTier = caps.soc.tier,
             socSummary = caps.soc.shortSummary,
-            isOptimized = caps.soc.isOptimized && caps.es32Supported,
+            isOptimized = caps.soc.isOptimized && caps.es32Supported && vk.vulkan12OrNewer,
             warningMessage = caps.soc.warningMessage ?: caps.es32Error,
             es32Supported = caps.es32Supported,
             es32Error = caps.es32Error,
             glRenderer = caps.glRenderer,
-            hevcSupported = caps.hevcSurfaceSupported
+            hevcSupported = caps.hevcSurfaceSupported,
+            graphicsApiLabel = VulkanGraphicsApi.GRAPHICS_API_LABEL,
+            vulkanVersion = vk.reportedApiVersion,
+            vulkanSupported = vk.vulkanSupported,
+            vulkanStrictPassed = vk.strictChecksPassed,
+            vulkanStrictTotal = vk.strictChecksTotal,
+            vulkanDescriptorStrategy = vk.pipelineConfig.descriptorStrategySummary,
+            preferredVideoEncoder = caps.preferredVideoEncoder,
+            preferredAudioEncoder = caps.preferredAudioEncoder
         )
     }
 
@@ -234,23 +252,33 @@ object GlEs32ExportBridge {
         outW: Int,
         outH: Int
     ): JSONObject = JSONObject().apply {
+        val safeFps = config.normalizedFrameRate
+        val safeBitrateBps = (config.normalizedVideoBitrateMbps * 1_000_000f)
+            .roundToInt()
+            .coerceIn(ExportConfigJson.MIN_VIDEO_BITRATE_BPS, ExportConfigJson.MAX_VIDEO_BITRATE_BPS)
         put("schemaVersion", ExportConfigJson.CURRENT_SCHEMA_VERSION)
-        put("videoCodec", config.normalizedVideoMime)
-        put("codecProfile", config.codecProfile)
+        put("container", ExportConfigJson.FIXED_CONTAINER)
+        put("videoCodec", ExportConfigJson.MIME_HEVC)
+        put("videoEncoder", ExportConfigJson.PREFERRED_VIDEO_ENCODER)
+        put("codecProfile", ExportConfigJson.REQUIRED_HEVC_PROFILE_LABEL)
+        put("codecLevel", ExportConfigJson.REQUIRED_HEVC_LEVEL_LABEL)
+        put("colorFormat", ExportConfigJson.REQUIRED_COLOR_FORMAT_LABEL)
         put("qualityPreset", config.qualityPreset)
-        put("widthPx", outW)
-        put("heightPx", outH)
-        put("frameRate", config.frameRate.coerceIn(12, 120))
-        put("videoBitrateBps", (config.videoBitrateMbps * 1_000_000f).roundToInt().coerceIn(500_000, 100_000_000))
+        put("widthPx", outW.coerceIn(720, 3840))
+        put("heightPx", outH.coerceIn(720, 3840))
+        put("frameRate", safeFps)
+        put("videoBitrateBps", safeBitrateBps)
         put("keyframeIntervalSec", config.keyframeIntervalSec.coerceIn(1, 10))
         put("bitrateMode", config.bitrateMode)
         put("colorStandard", config.colorStandard)
         put("colorRange", config.colorRange)
-        put("container", config.container)
-        put("audioCodec", config.audioCodec)
-        put("audioBitrateBps", config.audioBitrateKbps * 1000)
-        put("sampleRateHz", config.sampleRateKhz * 1000)
-        put("audioChannels", config.audioChannels)
+        put("audioEncoder", ExportConfigJson.PREFERRED_AUDIO_ENCODER)
+        put("audioCodec", ExportConfigJson.FIXED_AUDIO_CODEC)
+        put("audioMime", ExportConfigJson.MIME_AAC)
+        put("audioBitrateBps", ExportConfigJson.FIXED_AUDIO_BITRATE_BPS)
+        put("sampleRateHz", ExportConfigJson.FIXED_AUDIO_SAMPLE_RATE_HZ)
+        put("audioChannels", "Stereo")
+        put("graphicsApi", VulkanGraphicsApi.defaultFastPipelineConfig().toJsonObject())
         put("preferHardwareEncoder", true)
         put("zeroCpuReadback", true)
     }

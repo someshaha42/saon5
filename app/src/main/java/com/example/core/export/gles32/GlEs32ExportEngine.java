@@ -90,28 +90,34 @@ public final class GlEs32ExportEngine {
 
     public static final class HardwareCapabilities {
         public final SocHardwareProfile soc;
+        public final VulkanGraphicsApi.RuntimeCapabilities vulkan;
         public final boolean es32Supported;
         public final String glVersion;
         public final String glRenderer;
-        public final boolean h264SurfaceSupported;
         public final boolean hevcSurfaceSupported;
+        public final String preferredVideoEncoder;
+        public final String preferredAudioEncoder;
         public final String es32Error;
 
         public HardwareCapabilities(
                 SocHardwareProfile soc,
+                VulkanGraphicsApi.RuntimeCapabilities vulkan,
                 boolean es32Supported,
                 String glVersion,
                 String glRenderer,
-                boolean h264SurfaceSupported,
                 boolean hevcSurfaceSupported,
+                String preferredVideoEncoder,
+                String preferredAudioEncoder,
                 String es32Error
         ) {
             this.soc = soc;
+            this.vulkan = vulkan;
             this.es32Supported = es32Supported;
             this.glVersion = glVersion;
             this.glRenderer = glRenderer;
-            this.h264SurfaceSupported = h264SurfaceSupported;
             this.hevcSurfaceSupported = hevcSurfaceSupported;
+            this.preferredVideoEncoder = preferredVideoEncoder;
+            this.preferredAudioEncoder = preferredAudioEncoder;
             this.es32Error = es32Error;
         }
     }
@@ -179,6 +185,10 @@ public final class GlEs32ExportEngine {
     }
 
     public static HardwareCapabilities probeHardwareCapabilities() {
+        return probeHardwareCapabilities(null);
+    }
+
+    public static HardwareCapabilities probeHardwareCapabilities(Context context) {
         boolean es32Ok = false;
         String glVer = "";
         String glRen = "";
@@ -190,14 +200,24 @@ public final class GlEs32ExportEngine {
             glVer = probe.getGlVersion();
             glRen = probe.getGlRenderer();
         } catch (Throwable t) {
-            err = t.getMessage() != null ? t.getMessage() : "OpenGL ES 3.2 unavailable";
+            err = t.getMessage() != null ? t.getMessage() : "Graphics surface pipeline unavailable";
         } finally {
             if (probe != null) probe.release();
         }
+        VulkanGraphicsApi.RuntimeCapabilities vulkan = VulkanGraphicsApi.probe(context);
         SocHardwareProfile soc = SocHardwareProfile.detect(glRen);
-        boolean h264 = SocHardwareProfile.supportsSurfaceEncoder(ExportConfigJson.MIME_AVC);
         boolean hevc = SocHardwareProfile.supportsSurfaceEncoder(ExportConfigJson.MIME_HEVC);
-        return new HardwareCapabilities(soc, es32Ok, glVer, glRen, h264, hevc, err);
+        return new HardwareCapabilities(
+                soc,
+                vulkan,
+                es32Ok,
+                glVer,
+                glRen,
+                hevc,
+                ExportConfigJson.PREFERRED_VIDEO_ENCODER,
+                ExportConfigJson.PREFERRED_AUDIO_ENCODER,
+                err
+        );
     }
 
     /**
@@ -239,9 +259,10 @@ public final class GlEs32ExportEngine {
             }
         }
 
+        VulkanGraphicsApi.RuntimeCapabilities vulkanCaps = VulkanGraphicsApi.probe(context);
         if (listener != null) {
-            listener.onProgress(0.02f, "Initializing OpenGL ES 3.2…",
-                    outW + " × " + outH + " · " + fps + " FPS · " + config.getCodecShortLabel(), 0, totalFrames);
+            listener.onProgress(0.02f, "Initializing " + VulkanGraphicsApi.GRAPHICS_API_LABEL + "…",
+                    outW + " × " + outH + " · " + fps + " FPS · HEVC + AAC · MP4", 0, totalFrames);
         }
 
         // Start parallel multi-track audio decode + mix + AAC encode pipeline right away
@@ -447,10 +468,10 @@ public final class GlEs32ExportEngine {
 
             // 4. Zero-readback GPU frame render loop
             final String modeTag = usedSoftwareFallback ? "SW Fallback" : activeSoc.tier.displayName;
-            final String codecTag = config.getCodecShortLabel() + " · " + modeTag;
+            final String codecTag = "HEVC · " + activeCodecName + " · " + modeTag;
             final String specSummary = outW + " × " + outH + " · " + fps + " FPS · "
-                    + config.getBitrateMbpsLabel() + " · " + config.getCodecShortLabel()
-                    + (usedSoftwareFallback ? " · SW" : " · GLES 3.2");
+                    + config.getBitrateMbpsLabel() + " · HEVC + AAC (MP4) · "
+                    + VulkanGraphicsApi.GRAPHICS_API_LABEL + " " + vulkanCaps.reportedApiVersion;
             final float videoProgressWeight = hasAudioTracks ? 0.88f : 0.94f;
             final long startMs = System.currentTimeMillis();
             long lastEmitMs = 0L;
@@ -599,7 +620,7 @@ public final class GlEs32ExportEngine {
                     float progress = ((frameIndex + 1) / (float) totalFrames) * videoProgressWeight;
                     listener.onProgress(
                             Math.max(0.03f, Math.min(videoProgressWeight, progress)),
-                            "Encoding with OpenGL ES 3.2…",
+                            "Encoding (" + VulkanGraphicsApi.GRAPHICS_API_LABEL + ")…",
                             "~" + throughputFps + " fps · " + codecTag,
                             frameIndex + 1,
                             totalFrames
@@ -632,9 +653,9 @@ public final class GlEs32ExportEngine {
             if (hasAudioTracks) {
                 if (listener != null) {
                     String audioDetail = project.audioLayers.size() > 1
-                            ? "Mixing " + project.audioLayers.size() + " audio tracks…"
-                            : "Finalizing AAC-LC audio…";
-                    listener.onProgress(0.90f, "Audio Mixing & Muxing…", audioDetail, totalFrames, totalFrames);
+                            ? "Mixing " + project.audioLayers.size() + " tracks → AAC 48kHz 192kbps…"
+                            : "Encoding AAC (c2.android.aac.encoder · 48kHz 192kbps)…";
+                    listener.onProgress(0.90f, "Audio Mixing & MP4 Muxing…", audioDetail, totalFrames, totalFrames);
                 }
                 audioLatch.await(45, TimeUnit.SECONDS);
             }
@@ -830,9 +851,8 @@ public final class GlEs32ExportEngine {
         allCandidates.addAll(swCandidates);
 
         if (allCandidates.isEmpty()) {
-            String hint = config.isHevc() ? " Try switching codec to H.264 in Export Settings." : "";
-            throw new IllegalStateException("No surface-capable encoder available for "
-                    + config.getCodecShortLabel() + " (" + mime + ")." + hint);
+            throw new IllegalStateException("No COLOR_FormatSurface HEVC encoder available (expected "
+                    + ExportConfigJson.PREFERRED_VIDEO_ENCODER + " for " + mime + ").");
         }
 
         int colorStd = (sourceColor != null && sourceColor.colorStandard > 0)
@@ -955,50 +975,28 @@ public final class GlEs32ExportEngine {
             long pixelsPerSec = (long) config.widthPx * config.heightPx * Math.max(1, config.frameRate);
             int maxDim = Math.max(config.widthPx, config.heightPx);
 
-            if (ExportConfigJson.MIME_AVC.equalsIgnoreCase(mime)) {
-                int targetProfile = "main".equalsIgnoreCase(config.codecProfile)
-                        ? MediaCodecInfo.CodecProfileLevel.AVCProfileMain
-                        : MediaCodecInfo.CodecProfileLevel.AVCProfileHigh;
-                int requiredLevel;
-                if (maxDim > 2560 || pixelsPerSec > 3840L * 2160L * 30L) {
-                    requiredLevel = MediaCodecInfo.CodecProfileLevel.AVCLevel52;
-                } else if (maxDim > 1920) {
-                    requiredLevel = MediaCodecInfo.CodecProfileLevel.AVCLevel51;
-                } else if (pixelsPerSec > 1920L * 1080L * 32L) {
-                    requiredLevel = MediaCodecInfo.CodecProfileLevel.AVCLevel42;
-                } else if (maxDim > 1280) {
-                    requiredLevel = MediaCodecInfo.CodecProfileLevel.AVCLevel41;
-                } else {
-                    requiredLevel = MediaCodecInfo.CodecProfileLevel.AVCLevel32;
-                }
-                int chosenLevel = pickCompatibleLevel(caps.profileLevels, targetProfile, requiredLevel);
-                if (chosenLevel == -1 && targetProfile == MediaCodecInfo.CodecProfileLevel.AVCProfileHigh) {
-                    targetProfile = MediaCodecInfo.CodecProfileLevel.AVCProfileMain;
-                    chosenLevel = pickCompatibleLevel(caps.profileLevels, targetProfile, requiredLevel);
-                }
-                if (chosenLevel > 0) {
-                    format.setInteger(MediaFormat.KEY_PROFILE, targetProfile);
-                    format.setInteger(MediaFormat.KEY_LEVEL, chosenLevel);
-                }
-            } else if (ExportConfigJson.MIME_HEVC.equalsIgnoreCase(mime)) {
-                int targetProfile = MediaCodecInfo.CodecProfileLevel.HEVCProfileMain;
-                int requiredLevel;
-                if (maxDim > 2560 && config.frameRate > 32) {
-                    requiredLevel = MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel51;
-                } else if (maxDim > 1920) {
-                    requiredLevel = MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel5;
-                } else if (pixelsPerSec > 1920L * 1080L * 32L) {
-                    requiredLevel = MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel41;
-                } else if (maxDim > 1280) {
-                    requiredLevel = MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel4;
-                } else {
-                    requiredLevel = MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel31;
-                }
-                int chosenLevel = pickCompatibleLevel(caps.profileLevels, targetProfile, requiredLevel);
-                if (chosenLevel > 0) {
-                    format.setInteger(MediaFormat.KEY_PROFILE, targetProfile);
-                    format.setInteger(MediaFormat.KEY_LEVEL, chosenLevel);
-                }
+            // Strictly target HEVC Main Profile + HEVC High Tier Level 5
+            // (matches MediaTek c2.mtk.hevc.encoder spec)
+            int targetProfile = MediaCodecInfo.CodecProfileLevel.HEVCProfileMain;
+            int requiredLevel;
+            if (maxDim > 2560 || pixelsPerSec > 1920L * 1080L * 60L) {
+                requiredLevel = MediaCodecInfo.CodecProfileLevel.HEVCHighTierLevel5;
+            } else if (pixelsPerSec > 1920L * 1080L * 32L) {
+                requiredLevel = MediaCodecInfo.CodecProfileLevel.HEVCHighTierLevel5;
+            } else {
+                requiredLevel = MediaCodecInfo.CodecProfileLevel.HEVCHighTierLevel5;
+            }
+            int chosenLevel = pickCompatibleLevel(caps.profileLevels, targetProfile, requiredLevel);
+            if (chosenLevel == -1) {
+                chosenLevel = pickCompatibleLevel(
+                        caps.profileLevels,
+                        targetProfile,
+                        MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel5
+                );
+            }
+            if (chosenLevel > 0) {
+                format.setInteger(MediaFormat.KEY_PROFILE, targetProfile);
+                format.setInteger(MediaFormat.KEY_LEVEL, chosenLevel);
             }
         } catch (Throwable ignored) {
         }
@@ -1398,6 +1396,17 @@ public final class GlEs32ExportEngine {
             checkCancelled(cancelled);
 
             int aTrack = project.audioLayers.isEmpty() ? -1 : findTrack(extractor, "audio/");
+            if (aTrack >= 0) {
+                MediaFormat af = extractor.getTrackFormat(aTrack);
+                String aMime = af.getString(MediaFormat.KEY_MIME);
+                int aRate = af.containsKey(MediaFormat.KEY_SAMPLE_RATE) ? af.getInteger(MediaFormat.KEY_SAMPLE_RATE) : 0;
+                int aCh = af.containsKey(MediaFormat.KEY_CHANNEL_COUNT) ? af.getInteger(MediaFormat.KEY_CHANNEL_COUNT) : 0;
+                if (!ExportConfigJson.MIME_AAC.equalsIgnoreCase(aMime)
+                        || aRate != ExportConfigJson.FIXED_AUDIO_SAMPLE_RATE_HZ
+                        || aCh != ExportConfigJson.FIXED_AUDIO_CHANNELS) {
+                    return null;
+                }
+            }
             ContentResolver resolver = context.getContentResolver();
             Uri collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
             ContentValues values = createMediaStoreVideoValues(outputFileName, durationUs, dispW, dispH);

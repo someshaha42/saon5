@@ -165,6 +165,11 @@ public final class SocHardwareProfile {
         if (isSw) score -= 180;
         if (isAlias) score -= 10;
 
+        // Strictly prioritize MediaTek c2.mtk.hevc.encoder
+        if (ExportConfigJson.PREFERRED_VIDEO_ENCODER.equalsIgnoreCase(name)) {
+            score += 500;
+        }
+
         // Prefer Codec2 (c2.*) over legacy OMX on Android 16
         if (name.startsWith("c2.")) score += 40;
 
@@ -172,7 +177,7 @@ public final class SocHardwareProfile {
             if (name.contains("qti") || name.contains("qcom")) score += 120;
             else if (name.contains("mtk")) score += 20;
         } else if (tier == Tier.MEDIATEK) {
-            if (name.contains("mtk") || name.contains("mediatek")) score += 120;
+            if (name.contains("mtk") || name.contains("mediatek")) score += 150;
             else if (name.contains("qti") || name.contains("qcom")) score += 20;
         } else {
             if (name.contains("qti") || name.contains("mtk") || name.contains("exynos")
@@ -228,10 +233,13 @@ public final class SocHardwareProfile {
 
     public String getShortSummary() {
         String chip = !socModel.isEmpty() ? socModel : (!hardware.isEmpty() ? hardware : tier.displayName);
-        if (tier == Tier.SNAPDRAGON || tier == Tier.MEDIATEK) {
-            return tier.displayName + " (" + chip + ") · ARMv8 Tuned";
+        if (tier == Tier.MEDIATEK) {
+            return "MediaTek (" + chip + ") · ARM Mali · " + VulkanGraphicsApi.GRAPHICS_API_LABEL;
         }
-        return chip + " · Standard ES 3.2";
+        if (tier == Tier.SNAPDRAGON) {
+            return "Snapdragon (" + chip + ") · " + VulkanGraphicsApi.GRAPHICS_API_LABEL;
+        }
+        return chip + " · " + VulkanGraphicsApi.GRAPHICS_API_LABEL;
     }
 
     private static String safe(String value) {

@@ -29,7 +29,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class AudioTrackPipeline {
 
-    private static final String AAC_MIME = MediaFormat.MIMETYPE_AUDIO_AAC;
+    private static final String AAC_MIME = ExportConfigJson.MIME_AAC;
+    private static final String PREFERRED_AAC_ENCODER = ExportConfigJson.PREFERRED_AUDIO_ENCODER;
     private static final int MIX_CHUNK_FRAMES = 4096;
 
     private AudioTrackPipeline() {
@@ -94,13 +95,15 @@ public final class AudioTrackPipeline {
             if (cancelled.get()) return false;
         }
 
-        int targetRate = Math.max(22_050, Math.min(96_000, config.audioSampleRateHz));
-        int targetChannels = Math.max(1, Math.min(2, config.audioChannels));
+        // Always target exact spec: c2.android.aac.encoder, audio/mp4a-latm, 48 kHz, Stereo, 192 kbps
+        int targetRate = ExportConfigJson.FIXED_AUDIO_SAMPLE_RATE_HZ;
+        int targetChannels = ExportConfigJson.FIXED_AUDIO_CHANNELS;
+        int targetBitrate = ExportConfigJson.FIXED_AUDIO_BITRATE_BPS;
         boolean mixed = mixAndEncodeAac(
                 context,
                 active,
                 maxDurationUs,
-                config.audioBitrateBps,
+                targetBitrate,
                 targetRate,
                 targetChannels,
                 outputFile,
@@ -128,9 +131,13 @@ public final class AudioTrackPipeline {
                 MediaFormat fmt = extractor.getTrackFormat(i);
                 String mime = fmt.getString(MediaFormat.KEY_MIME);
                 if (AAC_MIME.equalsIgnoreCase(mime) || (mime != null && mime.startsWith("audio/mp4"))) {
-                    audioTrack = i;
-                    audioFormat = fmt;
-                    break;
+                    int rate = fmt.containsKey(MediaFormat.KEY_SAMPLE_RATE) ? fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE) : 0;
+                    int ch = fmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT) ? fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT) : 0;
+                    if (rate == ExportConfigJson.FIXED_AUDIO_SAMPLE_RATE_HZ && ch == ExportConfigJson.FIXED_AUDIO_CHANNELS) {
+                        audioTrack = i;
+                        audioFormat = fmt;
+                        break;
+                    }
                 }
             }
             if (audioTrack < 0 || audioFormat == null) return false;
@@ -470,7 +477,7 @@ public final class AudioTrackPipeline {
             outFormat.setInteger(MediaFormat.KEY_BIT_RATE, targetBitrateBps);
             outFormat.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, MIX_CHUNK_FRAMES * targetChannels * 2);
 
-            encoder = MediaCodec.createEncoderByType(AAC_MIME);
+            encoder = createPreferredAacEncoder();
             encoder.configure(outFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
             encoder.start();
 
@@ -626,6 +633,14 @@ public final class AudioTrackPipeline {
             encoder.queueInputBuffer(inIdx, 0, chunk, Math.max(0L, ptsUs),
                     sendEos ? MediaCodec.BUFFER_FLAG_END_OF_STREAM : 0);
         } while (offset < len);
+    }
+
+    private static MediaCodec createPreferredAacEncoder() throws Exception {
+        try {
+            return MediaCodec.createByCodecName(PREFERRED_AAC_ENCODER);
+        } catch (Throwable ignored) {
+            return MediaCodec.createEncoderByType(AAC_MIME);
+        }
     }
 
     private static void safeRelease(MediaExtractor extractor) {

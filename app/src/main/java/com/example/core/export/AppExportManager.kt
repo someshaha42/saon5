@@ -167,8 +167,8 @@ object AppExportManager {
                         id = UUID.randomUUID().toString(),
                         projectName = project.name,
                         resolution = resLabel,
-                        fps = cfg.frameRate,
-                        format = "${fmt.historyFormat} (${cfg.codecShortLabel})",
+                        fps = cfg.normalizedFrameRate,
+                        format = "MP4 (HEVC + AAC · Vulkan)",
                         exportedAtMillis = System.currentTimeMillis(),
                         sizeMb = result.sizeMb,
                         backgroundMode = bgLabel

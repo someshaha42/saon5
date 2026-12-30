@@ -67,7 +67,7 @@ object ExportCacheStore {
             exportConfig = project.exportConfig,
             keyframeTracks = project.keyframeTracks.toSortedMap()
         )
-        val payload = "${json.encodeToString(canonical)}|gles32_egl_v6"
+        val payload = "${json.encodeToString(canonical)}|vulkan_13_hevc_aac_v7"
         val digest = MessageDigest.getInstance("SHA-256").digest(payload.toByteArray(Charsets.UTF_8))
         return digest.joinToString("") { "%02x".format(it) }
     }

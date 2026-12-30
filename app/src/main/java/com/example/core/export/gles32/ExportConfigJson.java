@@ -8,22 +8,41 @@ import org.json.JSONObject;
 import java.util.Locale;
 
 /**
- * Versioned JSON export configuration contract ({@code schemaVersion: 1}) for the
- * OpenGL ES 3.2 export engine.
- *
- * Defaults to H.264/AVC ({@code video/avc}) with optional HEVC/H.265 ({@code video/hevc})
- * controlled purely via JSON.
+ * Versioned JSON export configuration contract ({@code schemaVersion: 2}) strictly locked to:
+ * <ul>
+ *     <li><b>Media Muxer:</b> Container {@code .MP4} (MP4 + HEVC + AAC separate tracks)</li>
+ *     <li><b>Video Encoder:</b> MediaTek {@code c2.mtk.hevc.encoder} (Hardware, HEVC/H.265,
+ *     Main Profile, High Tier Level 5, {@code COLOR_FormatSurface}, 720p/1080p/4K, 30/60 FPS,
+ *     7.5–50 Mbps)</li>
+ *     <li><b>Audio Encoder:</b> {@code c2.android.aac.encoder} (Software, {@code audio/mp4a-latm},
+ *     AAC, 48 kHz, Stereo, 192 kbps)</li>
+ *     <li><b>Graphics API:</b> Graphics: Vulkan ({@code Vulkan 1.3.247}, ARM Mali-G615 MC2,
+ *     Driver 44.1.0, ARM64, Android 16)</li>
+ * </ul>
  */
 public final class ExportConfigJson {
 
-    public static final int CURRENT_SCHEMA_VERSION = 1;
-    public static final String MIME_AVC = MediaFormat.MIMETYPE_VIDEO_AVC;
+    public static final int CURRENT_SCHEMA_VERSION = 2;
     public static final String MIME_HEVC = MediaFormat.MIMETYPE_VIDEO_HEVC;
-    public static final String MIME_AAC = MediaFormat.MIMETYPE_AUDIO_AAC;
+    public static final String MIME_AAC = "audio/mp4a-latm";
+    public static final String PREFERRED_VIDEO_ENCODER = "c2.mtk.hevc.encoder";
+    public static final String PREFERRED_AUDIO_ENCODER = "c2.android.aac.encoder";
+    public static final String REQUIRED_COLOR_FORMAT_LABEL = "COLOR_FormatSurface";
+    public static final String REQUIRED_HEVC_PROFILE_LABEL = "HEVC Main";
+    public static final String REQUIRED_HEVC_LEVEL_LABEL = "HEVC High Tier Level 5";
+    public static final int MIN_VIDEO_BITRATE_BPS = 7_500_000;
+    public static final int MAX_VIDEO_BITRATE_BPS = 50_000_000;
+    public static final int FIXED_AUDIO_BITRATE_BPS = 192_000;
+    public static final int FIXED_AUDIO_SAMPLE_RATE_HZ = 48_000;
+    public static final int FIXED_AUDIO_CHANNELS = 2;
+    public static final String FIXED_CONTAINER = "MP4";
+    public static final String FIXED_AUDIO_CODEC = "AAC";
 
     public final int schemaVersion;
     public final String videoCodecMime;
+    public final String videoEncoderName;
     public final String codecProfile;
+    public final String codecLevel;
     public final String qualityPreset;
     public final int widthPx;
     public final int heightPx;
@@ -35,17 +54,19 @@ public final class ExportConfigJson {
     public final int colorRange;
     public final int colorTransfer;
     public final String container;
+    public final String audioEncoderName;
     public final String audioCodec;
+    public final String audioMime;
     public final int audioBitrateBps;
     public final int audioSampleRateHz;
     public final int audioChannels;
+    public final String graphicsApi;
+    public final VulkanGraphicsApi.PipelineConfig vulkanPipeline;
     public final boolean preferHardwareEncoder;
     public final boolean zeroCpuReadback;
 
     private ExportConfigJson(
             int schemaVersion,
-            String videoCodecMime,
-            String codecProfile,
             String qualityPreset,
             int widthPx,
             int heightPx,
@@ -56,17 +77,14 @@ public final class ExportConfigJson {
             int colorStandard,
             int colorRange,
             int colorTransfer,
-            String container,
-            String audioCodec,
-            int audioBitrateBps,
-            int audioSampleRateHz,
-            int audioChannels,
             boolean preferHardwareEncoder,
             boolean zeroCpuReadback
     ) {
         this.schemaVersion = schemaVersion;
-        this.videoCodecMime = videoCodecMime;
-        this.codecProfile = codecProfile;
+        this.videoCodecMime = MIME_HEVC;
+        this.videoEncoderName = PREFERRED_VIDEO_ENCODER;
+        this.codecProfile = REQUIRED_HEVC_PROFILE_LABEL;
+        this.codecLevel = REQUIRED_HEVC_LEVEL_LABEL;
         this.qualityPreset = qualityPreset;
         this.widthPx = widthPx;
         this.heightPx = heightPx;
@@ -77,21 +95,25 @@ public final class ExportConfigJson {
         this.colorStandard = colorStandard;
         this.colorRange = colorRange;
         this.colorTransfer = colorTransfer;
-        this.container = container;
-        this.audioCodec = audioCodec;
-        this.audioBitrateBps = audioBitrateBps;
-        this.audioSampleRateHz = audioSampleRateHz;
-        this.audioChannels = audioChannels;
+        this.container = FIXED_CONTAINER;
+        this.audioEncoderName = PREFERRED_AUDIO_ENCODER;
+        this.audioCodec = FIXED_AUDIO_CODEC;
+        this.audioMime = MIME_AAC;
+        this.audioBitrateBps = FIXED_AUDIO_BITRATE_BPS;
+        this.audioSampleRateHz = FIXED_AUDIO_SAMPLE_RATE_HZ;
+        this.audioChannels = FIXED_AUDIO_CHANNELS;
+        this.graphicsApi = VulkanGraphicsApi.GRAPHICS_API_LABEL;
+        this.vulkanPipeline = VulkanGraphicsApi.defaultFastPipelineConfig();
         this.preferHardwareEncoder = preferHardwareEncoder;
         this.zeroCpuReadback = zeroCpuReadback;
     }
 
     public boolean isHevc() {
-        return MIME_HEVC.equalsIgnoreCase(videoCodecMime);
+        return true;
     }
 
     public String getCodecShortLabel() {
-        return isHevc() ? "HEVC" : "H.264";
+        return "HEVC";
     }
 
     public String getBitrateMbpsLabel() {
@@ -109,32 +131,26 @@ public final class ExportConfigJson {
     }
 
     public static ExportConfigJson fromJsonObject(JSONObject obj) {
-        int schema = Math.max(1, obj.optInt("schemaVersion", CURRENT_SCHEMA_VERSION));
-
-        String rawCodec = obj.optString("videoCodec", MIME_AVC).trim().toLowerCase(Locale.US);
-        String mime;
-        if (rawCodec.contains("hevc") || rawCodec.contains("265")) {
-            mime = MIME_HEVC;
-        } else {
-            mime = MIME_AVC;
-        }
-
-        String profile = obj.optString("codecProfile", "auto").trim().toLowerCase(Locale.US);
+        int schema = Math.max(CURRENT_SCHEMA_VERSION, obj.optInt("schemaVersion", CURRENT_SCHEMA_VERSION));
         String preset = obj.optString("qualityPreset", "high").trim().toLowerCase(Locale.US);
 
-        int rawW = obj.optInt("widthPx", 1280);
-        int rawH = obj.optInt("heightPx", 720);
-        int w = evenClamp(rawW, 64, 3840);
-        int h = evenClamp(rawH, 64, 3840);
+        // Enforce 720p / 1080p / 4K bounds (max 3840x2160)
+        int rawW = obj.optInt("widthPx", 1920);
+        int rawH = obj.optInt("heightPx", 1080);
+        int w = evenClamp(rawW, 720, 3840);
+        int h = evenClamp(rawH, 720, 3840);
 
-        int fps = clamp(obj.optInt("frameRate", 30), 12, 120);
+        // Strictly 30 or 60 FPS
+        int rawFps = obj.optInt("frameRate", 30);
+        int fps = rawFps >= 45 ? 60 : 30;
 
+        // Strictly 7.5 Mbps to 50 Mbps
         int bitrateBps;
         if (obj.has("videoBitrateBps")) {
-            bitrateBps = clamp(obj.optInt("videoBitrateBps", 7_500_000), 500_000, 100_000_000);
+            bitrateBps = clamp(obj.optInt("videoBitrateBps", 16_000_000), MIN_VIDEO_BITRATE_BPS, MAX_VIDEO_BITRATE_BPS);
         } else {
-            double mbps = obj.optDouble("videoBitrateMbps", 7.5);
-            bitrateBps = clamp((int) Math.round(mbps * 1_000_000.0), 500_000, 100_000_000);
+            double mbps = obj.optDouble("videoBitrateMbps", 16.0);
+            bitrateBps = clamp((int) Math.round(mbps * 1_000_000.0), MIN_VIDEO_BITRATE_BPS, MAX_VIDEO_BITRATE_BPS);
         }
 
         int gop = clamp(obj.optInt("keyframeIntervalSec", 2), 1, 10);
@@ -153,34 +169,11 @@ public final class ExportConfigJson {
                 : MediaFormat.COLOR_RANGE_LIMITED;
 
         int colorTransfer = MediaFormat.COLOR_TRANSFER_SDR_VIDEO;
-        String container = obj.optString("container", "MP4").trim().toUpperCase(Locale.US);
-        String audioCodec = obj.optString("audioCodec", "AAC-LC").trim();
-
-        int audioBitrateBps;
-        if (obj.has("audioBitrateBps")) {
-            audioBitrateBps = clamp(obj.optInt("audioBitrateBps", 128_000), 48_000, 320_000);
-        } else {
-            audioBitrateBps = clamp(obj.optInt("audioBitrateKbps", 128) * 1000, 48_000, 320_000);
-        }
-
-        int sampleRateHz;
-        if (obj.has("sampleRateHz")) {
-            sampleRateHz = clamp(obj.optInt("sampleRateHz", 48_000), 22_050, 96_000);
-        } else {
-            int khz = obj.optInt("sampleRateKhz", 48);
-            sampleRateHz = (khz == 44) ? 44_100 : (khz == 32 ? 32_000 : 48_000);
-        }
-
-        String chRaw = obj.optString("audioChannels", "Stereo").toLowerCase(Locale.US);
-        int channels = chRaw.contains("mono") ? 1 : 2;
-
-        boolean preferHw = obj.optBoolean("preferHardwareEncoder", true);
+        boolean preferHw = true;
         boolean zeroReadback = obj.optBoolean("zeroCpuReadback", true);
 
         return new ExportConfigJson(
                 schema,
-                mime,
-                profile,
                 preset,
                 w,
                 h,
@@ -191,11 +184,6 @@ public final class ExportConfigJson {
                 colorStandard,
                 colorRange,
                 colorTransfer,
-                container,
-                audioCodec,
-                audioBitrateBps,
-                sampleRateHz,
-                channels,
                 preferHw,
                 zeroReadback
         );
@@ -204,8 +192,12 @@ public final class ExportConfigJson {
     public JSONObject toJsonObject() throws JSONException {
         JSONObject obj = new JSONObject();
         obj.put("schemaVersion", schemaVersion);
+        obj.put("container", container);
         obj.put("videoCodec", videoCodecMime);
+        obj.put("videoEncoder", videoEncoderName);
         obj.put("codecProfile", codecProfile);
+        obj.put("codecLevel", codecLevel);
+        obj.put("colorFormat", REQUIRED_COLOR_FORMAT_LABEL);
         obj.put("qualityPreset", qualityPreset);
         obj.put("widthPx", widthPx);
         obj.put("heightPx", heightPx);
@@ -213,11 +205,13 @@ public final class ExportConfigJson {
         obj.put("videoBitrateBps", videoBitrateBps);
         obj.put("keyframeIntervalSec", keyframeIntervalSec);
         obj.put("bitrateMode", bitrateMode);
-        obj.put("container", container);
+        obj.put("audioEncoder", audioEncoderName);
         obj.put("audioCodec", audioCodec);
+        obj.put("audioMime", audioMime);
         obj.put("audioBitrateBps", audioBitrateBps);
         obj.put("sampleRateHz", audioSampleRateHz);
-        obj.put("audioChannels", audioChannels == 1 ? "Mono" : "Stereo");
+        obj.put("audioChannels", "Stereo");
+        obj.put("graphicsApi", vulkanPipeline.toJsonObject());
         obj.put("preferHardwareEncoder", preferHardwareEncoder);
         obj.put("zeroCpuReadback", zeroCpuReadback);
         return obj;

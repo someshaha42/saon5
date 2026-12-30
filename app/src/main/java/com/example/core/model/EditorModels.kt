@@ -55,93 +55,102 @@ data class ProjectExportConfig(
     val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
     val videoCodec: String = DEFAULT_VIDEO_CODEC,
     val codecProfile: String = DEFAULT_CODEC_PROFILE,
-    val qualityPreset: String = DEFAULT_QUALITY_PRESET
+    val qualityPreset: String = DEFAULT_QUALITY_PRESET,
+    val videoEncoderName: String = DEFAULT_VIDEO_ENCODER_NAME,
+    val audioEncoderName: String = DEFAULT_AUDIO_ENCODER_NAME,
+    val graphicsApi: String = DEFAULT_GRAPHICS_API
 ) {
     val resolutionLabel: String get() = "$widthPx × $heightPx"
-    val frameRateLabel: String get() = "$frameRate FPS"
+    val frameRateLabel: String get() = "$normalizedFrameRate FPS"
     val keyframeIntervalLabel: String get() = "$keyframeIntervalSec sec"
+    val normalizedVideoBitrateMbps: Float
+        get() = videoBitrateMbps.coerceIn(MIN_VIDEO_BITRATE_MBPS, MAX_VIDEO_BITRATE_MBPS)
     val videoBitrateLabel: String
-        get() = if (videoBitrateMbps % 1f == 0f) {
-            "${videoBitrateMbps.toInt()} Mbps"
-        } else {
-            "%.1f Mbps".format(java.util.Locale.US, videoBitrateMbps)
+        get() {
+            val mbps = normalizedVideoBitrateMbps
+            return if (mbps % 1f == 0f) {
+                "${mbps.toInt()} Mbps"
+            } else {
+                "%.1f Mbps".format(java.util.Locale.US, mbps)
+            }
         }
-    val audioBitrateLabel: String get() = "$audioBitrateKbps kbps"
-    val sampleRateLabel: String get() = "$sampleRateKhz kHz"
-    val isHevc: Boolean
-        get() = videoCodec.equals(CODEC_HEVC, ignoreCase = true) ||
-            videoCodec.equals("hevc", ignoreCase = true) ||
-            videoCodec.equals("h265", ignoreCase = true)
-    val codecShortLabel: String
-        get() = if (isHevc) "HEVC" else "H.264"
-    val normalizedVideoMime: String
-        get() = if (isHevc) CODEC_HEVC else CODEC_AVC
+    val audioBitrateLabel: String get() = "$DEFAULT_AUDIO_BITRATE_KBPS kbps"
+    val sampleRateLabel: String get() = "$DEFAULT_SAMPLE_RATE_KHZ kHz"
+    val isHevc: Boolean get() = true
+    val codecShortLabel: String get() = "HEVC"
+    val normalizedVideoMime: String get() = CODEC_HEVC
+    val normalizedFrameRate: Int get() = if (frameRate >= 45) 60 else 30
+    val graphicsApiLabel: String get() = "Graphics: Vulkan"
 
-    fun normalizedAudio(): ProjectExportConfig = this
+    fun normalizedAudio(): ProjectExportConfig = copy(
+        container = DEFAULT_CONTAINER,
+        videoCodec = CODEC_HEVC,
+        codecProfile = DEFAULT_CODEC_PROFILE,
+        videoEncoderName = DEFAULT_VIDEO_ENCODER_NAME,
+        audioCodec = DEFAULT_AUDIO_CODEC,
+        audioEncoderName = DEFAULT_AUDIO_ENCODER_NAME,
+        audioBitrateKbps = DEFAULT_AUDIO_BITRATE_KBPS,
+        sampleRateKhz = DEFAULT_SAMPLE_RATE_KHZ,
+        audioChannels = DEFAULT_AUDIO_CHANNELS,
+        graphicsApi = DEFAULT_GRAPHICS_API,
+        frameRate = normalizedFrameRate,
+        videoBitrateMbps = normalizedVideoBitrateMbps
+    )
 
     fun withQualityPreset(preset: String): ProjectExportConfig {
-        val longSide = maxOf(widthPx, heightPx)
-        val is4k = longSide >= 3000
-        val is1440p = longSide in 2200..2999
-        val is1080p = longSide in 1600..2199
-        val is480p = longSide <= 900
-        val fpsScale = when {
-            frameRate >= 55 -> 1.45f
-            frameRate >= 45 -> 1.25f
-            frameRate >= 30 -> 1.0f
-            else -> 0.85f
-        }
-        val hevcEfficiency = if (isHevc) 0.72f else 1.0f
+        val shortSide = minOf(widthPx, heightPx)
+        val is4k = shortSide >= 1800
+        val is1080p = shortSide in 900..1799
+        val targetFps = if (frameRate >= 45) 60 else 30
+        val fpsScale = if (targetFps == 60) 1.35f else 1.0f
         val baseMbps = when (preset.lowercase(java.util.Locale.US)) {
             PRESET_STUDIO -> when {
-                is4k -> 60f
-                is1440p -> 36f
+                is4k -> 45f
                 is1080p -> 24f
-                is480p -> 6f
                 else -> 14f
             }
             PRESET_HIGH -> when {
-                is4k -> 40f
-                is1440p -> 24f
+                is4k -> 32f
                 is1080p -> 16f
-                is480p -> 4f
                 else -> 10f
             }
             else -> when {
-                is4k -> 24f
-                is1440p -> 14f
+                is4k -> 20f
                 is1080p -> 10f
-                is480p -> 2.5f
-                else -> 6f
+                else -> 7.5f
             }
         }
-        val tunedMbps = ((baseMbps * fpsScale * hevcEfficiency) * 2f).toInt().coerceAtLeast(2).coerceAtMost(200) / 2f
+        val tunedMbps = (((baseMbps * fpsScale) * 2f).toInt() / 2f)
+            .coerceIn(MIN_VIDEO_BITRATE_MBPS, MAX_VIDEO_BITRATE_MBPS)
         val gop = if (preset.equals(PRESET_STUDIO, ignoreCase = true)) 1 else 2
-        val audioKbps = when (preset.lowercase(java.util.Locale.US)) {
-            PRESET_STUDIO -> 192
-            PRESET_HIGH -> 128
-            else -> DEFAULT_AUDIO_BITRATE_KBPS
-        }
-        return copy(
+        return normalizedAudio().copy(
             qualityPreset = preset.lowercase(java.util.Locale.US),
+            frameRate = targetFps,
             videoBitrateMbps = tunedMbps,
             keyframeIntervalSec = gop,
-            audioBitrateKbps = audioKbps
+            audioBitrateKbps = DEFAULT_AUDIO_BITRATE_KBPS,
+            sampleRateKhz = DEFAULT_SAMPLE_RATE_KHZ,
+            audioChannels = DEFAULT_AUDIO_CHANNELS
         )
     }
 
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 1
-        const val CODEC_AVC = "video/avc"
+        const val CURRENT_SCHEMA_VERSION = 2
         const val CODEC_HEVC = "video/hevc"
+        const val CODEC_AAC_MIME = "audio/mp4a-latm"
+        const val DEFAULT_VIDEO_ENCODER_NAME = "c2.mtk.hevc.encoder"
+        const val DEFAULT_AUDIO_ENCODER_NAME = "c2.android.aac.encoder"
+        const val DEFAULT_GRAPHICS_API = "Vulkan 1.3.247"
+        const val MIN_VIDEO_BITRATE_MBPS = 7.5f
+        const val MAX_VIDEO_BITRATE_MBPS = 50f
         const val PRESET_BALANCED = "balanced"
         const val PRESET_HIGH = "high"
         const val PRESET_STUDIO = "studio"
 
-        const val DEFAULT_WIDTH_PX = 1280
-        const val DEFAULT_HEIGHT_PX = 720
+        const val DEFAULT_WIDTH_PX = 1920
+        const val DEFAULT_HEIGHT_PX = 1080
         const val DEFAULT_FRAME_RATE = 30
-        const val DEFAULT_VIDEO_BITRATE_MBPS = 7.5f
+        const val DEFAULT_VIDEO_BITRATE_MBPS = 16f
         const val DEFAULT_KEYFRAME_INTERVAL_SEC = 2
         const val DEFAULT_BITRATE_MODE = "VBR"
         const val DEFAULT_COLOR_DEPTH = "8-bit YUV420"
@@ -149,13 +158,13 @@ data class ProjectExportConfig(
         const val DEFAULT_COLOR_RANGE = "Limited 16-235"
         const val DEFAULT_CHROMA_SUBSAMPLING = "YUV 4:2:0"
         const val DEFAULT_CONTAINER = "MP4"
-        const val DEFAULT_AUDIO_CODEC = "AAC-LC"
-        const val DEFAULT_AUDIO_BITRATE_KBPS = 128
+        const val DEFAULT_AUDIO_CODEC = "AAC"
+        const val DEFAULT_AUDIO_BITRATE_KBPS = 192
         const val DEFAULT_SAMPLE_RATE_KHZ = 48
         const val DEFAULT_SAMPLE_RATE_HZ = 48_000
         const val DEFAULT_AUDIO_CHANNELS = "Stereo"
-        const val DEFAULT_VIDEO_CODEC = CODEC_AVC
-        const val DEFAULT_CODEC_PROFILE = "auto"
+        const val DEFAULT_VIDEO_CODEC = CODEC_HEVC
+        const val DEFAULT_CODEC_PROFILE = "main"
         const val DEFAULT_QUALITY_PRESET = PRESET_HIGH
 
         fun fixed(): ProjectExportConfig = ProjectExportConfig()

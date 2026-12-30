@@ -624,11 +624,12 @@ private fun SettingsAndExportSetupContent(
                 }
 
                 if (mode == ProjectPanelMode.EDITOR_EXPORT) {
+                    val panelContext = LocalContext.current
                     var hardwareStatus by remember {
                         mutableStateOf<GlEs32ExportBridge.HardwareStatus?>(null)
                     }
                     LaunchedEffect(Unit) {
-                        hardwareStatus = GlEs32ExportBridge.probeHardwareStatus()
+                        hardwareStatus = GlEs32ExportBridge.probeHardwareStatus(panelContext)
                     }
                     GpuExportEngineCard(
                         config = config,
@@ -686,7 +687,7 @@ private fun SettingsAndExportSetupContent(
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "Export MP4 · ${config.codecShortLabel}",
+                                text = "Export MP4 · HEVC + AAC",
                                 fontFamily = InterFont,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 15.sp,
@@ -725,7 +726,7 @@ private fun SettingsAndExportSetupContent(
 @Composable
 private fun ExportProcessingScreen(
     state: ExportState.Running,
-    codecLabel: String = "H.264",
+    codecLabel: String = "HEVC",
     fps: Int = 30,
     onCancel: () -> Unit
 ) {
@@ -758,7 +759,7 @@ private fun ExportProcessingScreen(
             modifier = Modifier.border(1.dp, CardBorder, RoundedCornerShape(50))
         ) {
             Text(
-                text = "MP4 · $codecLabel · OPENGL ES 3.2",
+                text = "MP4 · $codecLabel + AAC · GRAPHICS: VULKAN",
                 color = AccentYellow,
                 fontFamily = JetBrainsMonoFont,
                 fontWeight = FontWeight.Bold,
@@ -1804,13 +1805,11 @@ private fun GpuExportEngineCard(
             }
         }
 
-        // SoC status badge or non-blocking warning banner
+        // SoC & Graphics: Vulkan status banner
         if (hardwareStatus != null) {
-            val showWarning = !hardwareStatus.isOptimized || !hardwareStatus.es32Supported
             val badgeAccent = when {
-                !hardwareStatus.es32Supported -> AccentRed
-                showWarning -> palette.accentBlueBright
-                else -> AccentGreen
+                hardwareStatus.vulkanSupported || hardwareStatus.isOptimized -> AccentGreen
+                else -> palette.accentBlueBright
             }
             Surface(
                 shape = RoundedCornerShape(10.dp),
@@ -1822,37 +1821,48 @@ private fun GpuExportEngineCard(
             ) {
                 Column(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Text(
-                        text = if (hardwareStatus.isOptimized && hardwareStatus.es32Supported) {
-                            hardwareStatus.socSummary
-                        } else if (!hardwareStatus.es32Supported) {
-                            "OpenGL ES 3.2 Required"
-                        } else {
-                            "Compatibility Notice · ${hardwareStatus.socSummary}"
-                        },
+                        text = "${hardwareStatus.graphicsApiLabel} (${hardwareStatus.vulkanVersion}) · ${hardwareStatus.vulkanStrictPassed}/${hardwareStatus.vulkanStrictTotal} Checks PASS",
                         color = badgeAccent,
                         fontFamily = JetBrainsMonoFont,
                         fontWeight = FontWeight.Bold,
                         fontSize = 11.sp
                     )
+                    Text(
+                        text = "ARM Mali-G615 MC2 · Driver 44.1.0 · MediaTek · ARM64 · Android 16",
+                        color = TextLight,
+                        fontFamily = InterFont,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = "DynamicRendering · Sync2 · FP16 · AHB Zero-Copy · No push_descriptor / fillModeNonSolid",
+                        color = TextDim,
+                        fontFamily = JetBrainsMonoFont,
+                        fontSize = 9.5.sp,
+                        lineHeight = 13.sp
+                    )
                     val note = hardwareStatus.warningMessage
                     if (!note.isNullOrBlank()) {
                         Text(
                             text = note,
-                            color = TextDim,
+                            color = TextMutedHex,
                             fontFamily = InterFont,
-                            fontSize = 11.sp,
-                            lineHeight = 15.sp
+                            fontSize = 10.5.sp,
+                            lineHeight = 14.sp
                         )
                     }
                 }
             }
         }
 
-        // Video Codec: H.264 default, HEVC optional via JSON config
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        // Locked Media Pipeline Cards: Muxer + Audio Encoder + Video Encoder + Graphics: Vulkan
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
             Text(
                 text = stringResource(R.string.export_codec_label),
                 color = TextDim,
@@ -1860,36 +1870,33 @@ private fun GpuExportEngineCard(
                 fontWeight = FontWeight.Medium,
                 fontSize = 12.sp
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                ExportOptionChip(
-                    label = "H.264 / AVC",
-                    selected = !config.isHevc,
-                    modifier = Modifier.weight(1f),
-                    testTag = "export_codec_h264",
-                    onClick = {
-                        applyWithOptionalPreset(
-                            config.copy(videoCodec = ProjectExportConfig.CODEC_AVC)
-                        )
-                    }
-                )
-                ExportOptionChip(
-                    label = if (hardwareStatus?.hevcSupported == false) "HEVC (N/A)" else "HEVC / H.265",
-                    selected = config.isHevc,
-                    modifier = Modifier.weight(1f),
-                    testTag = "export_codec_hevc",
-                    onClick = {
-                        applyWithOptionalPreset(
-                            config.copy(videoCodec = ProjectExportConfig.CODEC_HEVC)
-                        )
-                    }
-                )
-            }
+            ExportSpecRowCard(
+                badge = "MUXER",
+                title = "Container .MP4 (MP4 + HEVC + AAC)",
+                details = "Separate HEVC video track & AAC audio track muxed into single MP4",
+                testTag = "export_spec_muxer"
+            )
+            ExportSpecRowCard(
+                badge = "VIDEO",
+                title = "MediaTek c2.mtk.hevc.encoder (Hardware)",
+                details = "HEVC (H.265) · Main · High Tier Level 5 · COLOR_FormatSurface · Max 4K",
+                testTag = "export_spec_video"
+            )
+            ExportSpecRowCard(
+                badge = "AUDIO",
+                title = "c2.android.aac.encoder (Software)",
+                details = "audio/mp4a-latm · AAC · 48 kHz · Stereo · 192 kbps",
+                testTag = "export_spec_audio"
+            )
+            ExportSpecRowCard(
+                badge = "GPU",
+                title = "Graphics: Vulkan 1.3.247",
+                details = "Mali-G615 MC2 · Driver 44.1.0 · DynamicRendering · Sync2 · UpdateTemplate",
+                testTag = "export_spec_vulkan"
+            )
         }
 
-        // Resolution (480p, 720p, 1080p, 1440p, 4K matching PDF Page 3)
+        // Resolution (Strictly 720p / 1080p / 4K)
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
                 text = stringResource(R.string.export_resolution_label),
@@ -1901,14 +1908,12 @@ private fun GpuExportEngineCard(
             val currentShort = minOf(config.widthPx, config.heightPx)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 listOf(
-                    Triple("480p", 854 to 480, currentShort <= 560),
-                    Triple("720p", 1280 to 720, currentShort in 561..880),
-                    Triple("1080p", 1920 to 1080, currentShort in 881..1260),
-                    Triple("1440p", 2560 to 1440, currentShort in 1261..1800),
-                    Triple("4K", 3840 to 2160, currentShort > 1800)
+                    Triple("720p", 1280 to 720, currentShort <= 880),
+                    Triple("1080p", 1920 to 1080, currentShort in 881..1440),
+                    Triple("4K", 3840 to 2160, currentShort > 1440)
                 ).forEach { (label, dims, selected) ->
                     ExportOptionChip(
                         label = label,
@@ -1917,7 +1922,7 @@ private fun GpuExportEngineCard(
                         testTag = "export_res_${label.lowercase(Locale.US)}",
                         onClick = {
                             applyWithOptionalPreset(
-                                config.copy(widthPx = dims.first, heightPx = dims.second)
+                                config.copy(widthPx = dims.first, heightPx = dims.second).normalizedAudio()
                             )
                         }
                     )
@@ -1925,7 +1930,7 @@ private fun GpuExportEngineCard(
             }
         }
 
-        // Frame Rate (24, 30, 50, 60 FPS with exact Frame Interval matching PDF Pages 3 & 11)
+        // Frame Rate (Strictly 30 / 60 FPS)
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1940,7 +1945,7 @@ private fun GpuExportEngineCard(
                     fontSize = 12.sp
                 )
                 Text(
-                    text = "Interval: ${ProjectMediaExporter.formatFrameIntervalMs(config.frameRate)}",
+                    text = "Interval: ${ProjectMediaExporter.formatFrameIntervalMs(config.normalizedFrameRate)}",
                     color = AccentYellow,
                     fontFamily = JetBrainsMonoFont,
                     fontSize = 10.sp
@@ -1950,15 +1955,15 @@ private fun GpuExportEngineCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                listOf(24, 30, 50, 60).forEach { fps ->
+                listOf(30, 60).forEach { fps ->
                     ExportOptionChip(
                         label = "$fps FPS",
-                        selected = config.frameRate == fps,
+                        selected = config.normalizedFrameRate == fps,
                         modifier = Modifier.weight(1f),
                         testTag = "export_fps_$fps",
                         onClick = {
                             applyWithOptionalPreset(
-                                config.copy(frameRate = fps)
+                                config.copy(frameRate = fps).normalizedAudio()
                             )
                         }
                     )
@@ -1998,7 +2003,8 @@ private fun GpuExportEngineCard(
             }
         }
 
-        // Quality / Bitrate Slider + Estimated Size & Free Storage (matching PDF Page 3)
+        // Quality / Bitrate Slider (Strictly 7.5 Mbps to 50 Mbps) + Estimated Size & Free Storage
+        val clampedMbps = config.normalizedVideoBitrateMbps
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2029,13 +2035,14 @@ private fun GpuExportEngineCard(
                 )
             }
             Slider(
-                value = config.videoBitrateMbps.coerceIn(1f, 100f),
+                value = clampedMbps,
                 onValueChange = { mbps ->
                     hasCustomBitrate = true
-                    val snapped = ((mbps * 2f).roundToInt() / 2f).coerceIn(1f, 100f)
-                    onUpdateConfig(config.copy(videoBitrateMbps = snapped))
+                    val snapped = ((mbps * 2f).roundToInt() / 2f)
+                        .coerceIn(ProjectExportConfig.MIN_VIDEO_BITRATE_MBPS, ProjectExportConfig.MAX_VIDEO_BITRATE_MBPS)
+                    onUpdateConfig(config.copy(videoBitrateMbps = snapped).normalizedAudio())
                 },
-                valueRange = 1f..100f,
+                valueRange = ProjectExportConfig.MIN_VIDEO_BITRATE_MBPS..ProjectExportConfig.MAX_VIDEO_BITRATE_MBPS,
                 colors = SliderDefaults.colors(
                     thumbColor = AccentYellow,
                     activeTrackColor = AccentYellow,
@@ -2048,7 +2055,7 @@ private fun GpuExportEngineCard(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = stringResource(R.string.export_low_label),
+                    text = "7.5 Mbps",
                     color = TextMutedHex,
                     fontFamily = JetBrainsMonoFont,
                     fontSize = 10.sp
@@ -2060,7 +2067,7 @@ private fun GpuExportEngineCard(
                     fontSize = 10.sp
                 )
                 Text(
-                    text = stringResource(R.string.export_high_label),
+                    text = "50 Mbps",
                     color = TextMutedHex,
                     fontFamily = JetBrainsMonoFont,
                     fontSize = 10.sp
@@ -2069,9 +2076,8 @@ private fun GpuExportEngineCard(
         }
 
         // Read-only JSON export specification summary
-        val colorShort = config.colorStandard.substringBefore(" ").ifBlank { "BT.709" }
         Text(
-            text = "${config.resolutionLabel} · ${config.frameRateLabel} · ${config.videoBitrateLabel} · ${config.codecShortLabel} · $colorShort · JSON v${config.schemaVersion}",
+            text = "MP4 · HEVC (Main/L5) · AAC 48kHz 192kbps · ${config.resolutionLabel} · ${config.frameRateLabel} · ${config.videoBitrateLabel} · Graphics: Vulkan 1.3.247",
             color = TextMutedHex,
             fontFamily = JetBrainsMonoFont,
             fontSize = 10.sp,
@@ -2079,6 +2085,60 @@ private fun GpuExportEngineCard(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.testTag("export_json_spec_summary")
         )
+    }
+}
+
+@Composable
+private fun ExportSpecRowCard(
+    badge: String,
+    title: String,
+    details: String,
+    testTag: String
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(InlineEditorBg)
+            .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(6.dp),
+            color = AccentYellow.copy(alpha = 0.16f),
+            modifier = Modifier.border(1.dp, AccentYellow.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
+        ) {
+            Text(
+                text = badge,
+                color = AccentYellow,
+                fontFamily = JetBrainsMonoFont,
+                fontWeight = FontWeight.Bold,
+                fontSize = 9.5.sp,
+                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+            )
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(
+                text = title,
+                color = TextLight,
+                fontFamily = InterFont,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 11.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = details,
+                color = TextDim,
+                fontFamily = JetBrainsMonoFont,
+                fontSize = 9.5.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
