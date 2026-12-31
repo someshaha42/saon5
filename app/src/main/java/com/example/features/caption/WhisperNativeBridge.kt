@@ -37,14 +37,16 @@ object WhisperNativeBridge {
 
     /**
      * Loads a Whisper GGML model from local storage.
-     * Returns > 0 context pointer on success, 0 on load/corruption failure,
+     * Returns >= 1 handle ID on success, 0 on load failure (inspect [nativeGetLastError]),
      * or -1 if the model loaded but is NOT multilingual.
      */
     external fun nativeInitContext(modelPath: String): Long
 
-    external fun nativeFreeContext(ctxPtr: Long)
+    external fun nativeGetLastError(): String
 
-    external fun nativeIsMultilingual(ctxPtr: Long): Boolean
+    external fun nativeFreeContext(handle: Long)
+
+    external fun nativeIsMultilingual(handle: Long): Boolean
 
     external fun nativeGetSystemInfo(): String
 

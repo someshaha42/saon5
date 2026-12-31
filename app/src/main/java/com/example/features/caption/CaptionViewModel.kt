@@ -48,6 +48,25 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    /**
+     * Keeps Caption bound directly to the currently selected editor timeline layer.
+     * Clears stale caption results if the user switched to a different layer.
+     */
+    fun bindLayerTarget(target: CaptionLayerTarget) {
+        _uiState.update { current ->
+            if (current.layerTarget == target) return@update current
+            val newLayerId = (target as? CaptionLayerTarget.Ready)?.layerId
+            val existingResultLayerId = (current.processingState as? CaptionProcessingState.Success)?.result?.layerId
+            val shouldClearProcessing = !current.isProcessing &&
+                existingResultLayerId != null &&
+                existingResultLayerId != newLayerId
+            current.copy(
+                layerTarget = target,
+                processingState = if (shouldClearProcessing) CaptionProcessingState.Idle else current.processingState
+            )
+        }
+    }
+
     fun importOrReplaceModel(uri: Uri) {
         if (_uiState.value.isProcessing) {
             _uiState.update {
@@ -85,20 +104,18 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
             }
 
             if (result is CaptionModelState.Ready) {
-                // Free any previously cached context so the newly validated file is loaded cleanly
                 withContext(Dispatchers.IO) { engine.releaseModel() }
                 _uiState.update {
                     it.copy(
                         modelState = result,
-                        statusMessage = "Multilingual Whisper Small model verified and stored offline."
+                        statusMessage = "Model imported and stored offline."
                     )
                 }
             } else if (result is CaptionModelState.Error && previousModelState is CaptionModelState.Ready) {
-                // Preserve existing valid model when a replacement import fails validation
                 _uiState.update {
                     it.copy(
                         modelState = previousModelState,
-                        statusMessage = "Replacement rejected: ${result.message}" +
+                        statusMessage = "Replace failed: ${result.message}" +
                             (result.details?.let { d -> " ($d)" } ?: "")
                     )
                 }
@@ -117,34 +134,10 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
         cancelImportFlag.set(true)
     }
 
-    fun selectAudio(uri: Uri) {
-        if (_uiState.value.isProcessing) {
-            _uiState.update {
-                it.copy(statusMessage = "Wait for or cancel the current job before switching audio.")
-            }
-            return
-        }
-        viewModelScope.launch {
-            val (name, size) = withContext(Dispatchers.IO) {
-                modelManager.queryDisplayNameAndSize(uri)
-            }
-            _uiState.update {
-                it.copy(
-                    selectedAudioUri = uri,
-                    selectedAudioName = name.ifBlank { "Selected audio" },
-                    selectedAudioSizeBytes = size.coerceAtLeast(0L),
-                    processingState = CaptionProcessingState.Idle,
-                    statusMessage = null
-                )
-            }
-        }
-    }
-
     fun startCaptioning() {
         val current = _uiState.value
         val modelReady = current.modelState as? CaptionModelState.Ready ?: return
-        val audioUri = current.selectedAudioUri ?: return
-        val audioName = current.selectedAudioName ?: "audio"
+        val readyTarget = current.layerTarget as? CaptionLayerTarget.Ready ?: return
         if (current.isProcessing || current.isImportingModel) return
 
         captionJob = viewModelScope.launch {
@@ -153,16 +146,17 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
                     processingState = CaptionProcessingState.Running(
                         progress = 1,
                         stage = "Preparing offline pipeline…",
-                        audioFileName = audioName
+                        sourceName = readyTarget.layerName
                     ),
                     statusMessage = null
                 )
             }
 
             val outcome = withContext(Dispatchers.IO) {
-                engine.processAudio(
-                    audioUri = audioUri,
-                    audioFileName = audioName,
+                engine.processLayerAudio(
+                    layerId = readyTarget.layerId,
+                    mediaUri = readyTarget.mediaUri,
+                    sourceName = readyTarget.layerName,
                     modelPath = modelReady.filePath,
                     onProgress = { pct, stage ->
                         _uiState.update { st ->
@@ -171,7 +165,7 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
                                     processingState = CaptionProcessingState.Running(
                                         progress = pct,
                                         stage = stage,
-                                        audioFileName = audioName
+                                        sourceName = readyTarget.layerName
                                     )
                                 )
                             } else {
@@ -187,7 +181,7 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
                     is WhisperCaptionEngine.EngineOutcome.Success -> st.copy(
                         processingState = CaptionProcessingState.Success(outcome.result),
                         statusMessage = if (outcome.result.segments.isEmpty()) {
-                            "No speech detected in this audio file."
+                            "No speech detected in this layer."
                         } else {
                             null
                         }

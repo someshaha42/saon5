@@ -3,7 +3,6 @@ package com.example.features.caption
 import android.content.Context
 import android.net.Uri
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.IOException
@@ -13,7 +12,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Thread-safe orchestrator for the local Whisper.cpp offline English caption pipeline.
  * Ensures:
  * - Single-flight inference (Mutex protects against simultaneous operations)
- * - Persistent model caching with clean release on replace / destroy
+ * - Persistent positive handle caching with clean release on replace / destroy
  * - Safe cancellation across both audio decoding and native Whisper decoding
  * - Automatic spoken language detection -> direct English transcription or real English translation
  */
@@ -26,7 +25,7 @@ class WhisperCaptionEngine(
     private val json = Json { ignoreUnknownKeys = true }
 
     @Volatile
-    private var loadedCtxPtr: Long = 0L
+    private var loadedHandle: Long = 0L
 
     @Volatile
     private var loadedModelPath: String? = null
@@ -72,17 +71,18 @@ class WhisperCaptionEngine(
     }
 
     fun releaseModel() {
-        val ptr = loadedCtxPtr
-        loadedCtxPtr = 0L
+        val handle = loadedHandle
+        loadedHandle = 0L
         loadedModelPath = null
-        if (ptr > 0L && WhisperNativeBridge.isLibraryLoaded) {
-            runCatching { WhisperNativeBridge.nativeFreeContext(ptr) }
+        if (handle > 0L && WhisperNativeBridge.isLibraryLoaded) {
+            runCatching { WhisperNativeBridge.nativeFreeContext(handle) }
         }
     }
 
-    suspend fun processAudio(
-        audioUri: Uri,
-        audioFileName: String,
+    suspend fun processLayerAudio(
+        layerId: String,
+        mediaUri: Uri,
+        sourceName: String,
         modelPath: String,
         onProgress: (Int, String) -> Unit
     ): EngineOutcome {
@@ -100,15 +100,15 @@ class WhisperCaptionEngine(
             cancelFlag.set(false)
             WhisperNativeBridge.nativeClearCancel()
 
-            // Stage 1: Decode audio into mono 16 kHz PCM
-            onProgress(2, "Decoding audio stream…")
+            // Stage 1: Extract & decode audio directly from the selected layer's media URI
+            onProgress(2, "Extracting audio from selected layer…")
             val decoded = AudioPcmDecoder.decodeToMono16k(
                 context = context,
-                uri = audioUri,
+                uri = mediaUri,
                 isCancelled = { cancelFlag.get() },
                 onProgress = { decodePct ->
                     val overall = 2 + (decodePct * 18) / 100 // 2..20%
-                    onProgress(overall, "Decoding audio… ($decodePct%)")
+                    onProgress(overall, "Extracting audio… ($decodePct%)")
                 }
             )
 
@@ -116,13 +116,16 @@ class WhisperCaptionEngine(
                 return EngineOutcome.Cancelled("Processing cancelled.")
             }
 
-            // Stage 2: Load or reuse cached multilingual Whisper Small model
-            val ctxPtr = ensureModelLoaded(modelPath, onProgress)
-                ?: return if (cancelFlag.get()) {
+            // Stage 2: Load or reuse cached Whisper model handle
+            val handleResult = ensureModelLoaded(modelPath, onProgress)
+            if (handleResult is LoadResult.Failed) {
+                return if (cancelFlag.get()) {
                     EngineOutcome.Cancelled("Processing cancelled.")
                 } else {
-                    EngineOutcome.Error("Unable to load ggml-small.bin. The model file may be corrupted or incompatible.")
+                    EngineOutcome.Error(handleResult.reason)
                 }
+            }
+            val handle = (handleResult as LoadResult.Ready).handle
 
             if (cancelFlag.get()) {
                 return EngineOutcome.Cancelled("Processing cancelled.")
@@ -134,7 +137,7 @@ class WhisperCaptionEngine(
 
             var lastStage = "Detecting spoken language…"
             val rawJson = WhisperNativeBridge.nativeProcessAudio(
-                ctxPtr = ctxPtr,
+                ctxPtr = handle,
                 samples = decoded.samples,
                 numThreads = optimalThreads,
                 callback = object : WhisperProgressListener {
@@ -142,7 +145,6 @@ class WhisperCaptionEngine(
                         if (stage.isNotBlank()) {
                             lastStage = stage
                         }
-                        // Map native 0..100 into overall 24..98%
                         val overall = 24 + (progress.coerceIn(0, 100) * 74) / 100
                         onProgress(overall, lastStage)
                     }
@@ -172,6 +174,7 @@ class WhisperCaptionEngine(
                     onProgress(100, "Complete")
                     EngineOutcome.Success(
                         CaptionJobResult(
+                            layerId = layerId,
                             detectedLanguageCode = payload.detectedLanguage.ifBlank { "en" },
                             detectedLanguageName = payload.detectedLanguageName.ifBlank { "english" }
                                 .replaceFirstChar { it.uppercase() },
@@ -179,7 +182,7 @@ class WhisperCaptionEngine(
                             translatedToEnglish = payload.translated,
                             segments = normalized,
                             srtContent = srt,
-                            audioFileName = audioFileName,
+                            sourceName = sourceName,
                             durationMs = decoded.durationMs
                         )
                     )
@@ -191,7 +194,7 @@ class WhisperCaptionEngine(
         } catch (_: AudioPcmDecoder.CancelledException) {
             EngineOutcome.Cancelled("Processing cancelled.")
         } catch (e: IOException) {
-            EngineOutcome.Error(e.message ?: "Unable to decode the selected audio file.")
+            EngineOutcome.Error(e.message ?: "No playable audio track found in the selected layer.")
         } catch (_: OutOfMemoryError) {
             releaseModel()
             EngineOutcome.Error("Not enough RAM available for Whisper Small. Close other apps and try again.")
@@ -203,27 +206,38 @@ class WhisperCaptionEngine(
         }
     }
 
+    private sealed class LoadResult {
+        data class Ready(val handle: Long) : LoadResult()
+        data class Failed(val reason: String) : LoadResult()
+    }
+
     private fun ensureModelLoaded(
         modelPath: String,
         onProgress: (Int, String) -> Unit
-    ): Long? {
-        if (loadedCtxPtr > 0L && loadedModelPath == modelPath) {
-            return loadedCtxPtr
+    ): LoadResult {
+        if (loadedHandle > 0L && loadedModelPath == modelPath) {
+            return LoadResult.Ready(loadedHandle)
         }
         releaseModel()
 
         val modelFile = modelManager.modelFile
-        if (!modelFile.exists() || !modelManager.hasValidGgmlMagic(modelFile)) {
-            return null
+        if (!modelFile.exists() || modelFile.length() <= 0L) {
+            return LoadResult.Failed("Model file is missing. Please import ggml-small.bin first.")
         }
 
         onProgress(22, "Loading Whisper Small model…")
-        val ptr = WhisperNativeBridge.nativeInitContext(modelPath)
-        if (ptr <= 0L) {
-            return null
+        val handle = WhisperNativeBridge.nativeInitContext(modelPath)
+        if (handle <= 0L) {
+            val detail = runCatching { WhisperNativeBridge.nativeGetLastError() }.getOrDefault("")
+            val message = when {
+                detail.isNotBlank() -> "Failed to load model: $detail"
+                handle == -1L -> "This model is English-only. Import the multilingual ggml-small.bin model."
+                else -> "Whisper engine could not load the selected model file."
+            }
+            return LoadResult.Failed(message)
         }
-        loadedCtxPtr = ptr
+        loadedHandle = handle
         loadedModelPath = modelPath
-        return ptr
+        return LoadResult.Ready(handle)
     }
 }

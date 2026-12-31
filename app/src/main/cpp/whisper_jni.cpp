@@ -12,6 +12,7 @@
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #define LOG_TAG "WhisperJNI"
@@ -21,7 +22,29 @@
 namespace {
 
 std::mutex g_inference_mutex;
+std::mutex g_handle_mutex;
+std::unordered_map<jlong, struct whisper_context *> g_contexts;
+jlong g_next_handle = 1L;
 std::atomic<bool> g_cancel_requested{false};
+std::mutex g_error_mutex;
+std::string g_last_error;
+
+void set_last_error(const std::string & msg) {
+    std::lock_guard<std::mutex> lock(g_error_mutex);
+    g_last_error = msg;
+}
+
+std::string get_last_error() {
+    std::lock_guard<std::mutex> lock(g_error_mutex);
+    return g_last_error;
+}
+
+struct whisper_context * lookup_context(jlong handle) {
+    if (handle <= 0L) return nullptr;
+    std::lock_guard<std::mutex> lock(g_handle_mutex);
+    auto it = g_contexts.find(handle);
+    return (it != g_contexts.end()) ? it->second : nullptr;
+}
 
 std::string json_escape(const char * input) {
     if (!input) return "";
@@ -139,6 +162,13 @@ void whisper_android_log(enum ggml_log_level level, const char * text, void * /*
     if (!text) return;
     if (level == GGML_LOG_LEVEL_ERROR) {
         LOGE("%s", text);
+        std::string line(text);
+        while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) {
+            line.pop_back();
+        }
+        if (!line.empty()) {
+            set_last_error(line);
+        }
     } else if (level == GGML_LOG_LEVEL_WARN || level == GGML_LOG_LEVEL_INFO) {
         LOGI("%s", text);
     }
@@ -161,19 +191,35 @@ Java_com_example_features_caption_WhisperNativeBridge_nativeSetLoggingEnabled(
     }
 }
 
+JNIEXPORT jstring JNICALL
+Java_com_example_features_caption_WhisperNativeBridge_nativeGetLastError(
+    JNIEnv * env,
+    jobject /*thiz*/
+) {
+    const std::string err = get_last_error();
+    return env->NewStringUTF(err.c_str());
+}
+
 JNIEXPORT jlong JNICALL
 Java_com_example_features_caption_WhisperNativeBridge_nativeInitContext(
     JNIEnv * env,
     jobject /*thiz*/,
     jstring j_model_path
 ) {
-    if (!j_model_path) return 0L;
+    if (!j_model_path) {
+        set_last_error("Model path is empty.");
+        return 0L;
+    }
     std::lock_guard<std::mutex> lock(g_inference_mutex);
 
+    set_last_error("");
     whisper_log_set(whisper_android_log, nullptr);
 
     const char * model_path = env->GetStringUTFChars(j_model_path, nullptr);
-    if (!model_path) return 0L;
+    if (!model_path) {
+        set_last_error("Unable to read model path.");
+        return 0L;
+    }
 
     struct whisper_context_params cparams = whisper_context_default_params();
     cparams.use_gpu = false;
@@ -184,42 +230,62 @@ Java_com_example_features_caption_WhisperNativeBridge_nativeInitContext(
     env->ReleaseStringUTFChars(j_model_path, model_path);
 
     if (!ctx) {
-        LOGE("Failed to initialize whisper_context from model file");
+        LOGE("Failed to initialize whisper_context from model file: %s", get_last_error().c_str());
+        if (get_last_error().empty()) {
+            set_last_error("whisper_init_from_file_with_params returned null.");
+        }
         return 0L;
     }
 
     if (!whisper_is_multilingual(ctx)) {
         LOGE("Loaded Whisper model is NOT multilingual; rejecting English-only model");
         whisper_free(ctx);
+        set_last_error("This model is English-only. Use the multilingual ggml-small.bin model for automatic language detection and translation.");
         return -1L; // sentinel: incompatible non-multilingual model
     }
 
     LOGI("Whisper context initialized (multilingual=true, n_audio_ctx=%d, n_vocab=%d)",
          whisper_model_n_audio_ctx(ctx), whisper_model_n_vocab(ctx));
-    return reinterpret_cast<jlong>(ctx);
+
+    // Store raw pointer in native map and return strictly positive handle ID to avoid
+    // ARM64 Scudo/MTE top-byte pointer tags turning jlong negative in Kotlin/Java.
+    std::lock_guard<std::mutex> hlock(g_handle_mutex);
+    const jlong handle = g_next_handle++;
+    g_contexts[handle] = ctx;
+    return handle;
 }
 
 JNIEXPORT void JNICALL
 Java_com_example_features_caption_WhisperNativeBridge_nativeFreeContext(
     JNIEnv * /*env*/,
     jobject /*thiz*/,
-    jlong ctx_ptr
+    jlong handle
 ) {
-    if (ctx_ptr <= 0L) return;
+    if (handle <= 0L) return;
     std::lock_guard<std::mutex> lock(g_inference_mutex);
-    auto * ctx = reinterpret_cast<struct whisper_context *>(ctx_ptr);
-    whisper_free(ctx);
-    LOGI("Whisper context freed");
+    struct whisper_context * ctx = nullptr;
+    {
+        std::lock_guard<std::mutex> hlock(g_handle_mutex);
+        auto it = g_contexts.find(handle);
+        if (it != g_contexts.end()) {
+            ctx = it->second;
+            g_contexts.erase(it);
+        }
+    }
+    if (ctx) {
+        whisper_free(ctx);
+        LOGI("Whisper context freed (handle=%lld)", static_cast<long long>(handle));
+    }
 }
 
 JNIEXPORT jboolean JNICALL
 Java_com_example_features_caption_WhisperNativeBridge_nativeIsMultilingual(
     JNIEnv * /*env*/,
     jobject /*thiz*/,
-    jlong ctx_ptr
+    jlong handle
 ) {
-    if (ctx_ptr <= 0L) return JNI_FALSE;
-    auto * ctx = reinterpret_cast<struct whisper_context *>(ctx_ptr);
+    struct whisper_context * ctx = lookup_context(handle);
+    if (!ctx) return JNI_FALSE;
     return whisper_is_multilingual(ctx) ? JNI_TRUE : JNI_FALSE;
 }
 
@@ -253,12 +319,13 @@ JNIEXPORT jstring JNICALL
 Java_com_example_features_caption_WhisperNativeBridge_nativeProcessAudio(
     JNIEnv * env,
     jobject /*thiz*/,
-    jlong ctx_ptr,
+    jlong handle,
     jfloatArray j_samples,
     jint j_num_threads,
     jobject j_callback
 ) {
-    if (ctx_ptr <= 0L) {
+    struct whisper_context * ctx = lookup_context(handle);
+    if (!ctx) {
         return env->NewStringUTF(json_error("error", "Whisper model is not loaded.").c_str());
     }
     if (!j_samples) {
@@ -272,7 +339,6 @@ Java_com_example_features_caption_WhisperNativeBridge_nativeProcessAudio(
 
     g_cancel_requested.store(false, std::memory_order_relaxed);
 
-    auto * ctx = reinterpret_cast<struct whisper_context *>(ctx_ptr);
     if (!whisper_is_multilingual(ctx)) {
         return env->NewStringUTF(json_error("error", "Loaded model is not multilingual Whisper Small.").c_str());
     }

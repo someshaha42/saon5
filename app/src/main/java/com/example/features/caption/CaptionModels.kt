@@ -1,16 +1,11 @@
 package com.example.features.caption
 
 import android.net.Uri
+import com.example.core.model.LayerType
 import kotlinx.serialization.Serializable
 
 object WhisperModelSpec {
     const val MODEL_FILE_NAME = "ggml-small.bin"
-    const val EXPECTED_MODEL_BYTES = 487_601_967L
-    const val MIN_VALID_MODEL_BYTES = 400_000_000L
-    const val MAX_VALID_MODEL_BYTES = 560_000_000L
-    const val EXPECTED_MODEL_SHA256 =
-        "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b"
-    const val GGML_MAGIC_LE = 0x67676d6c // ASCII "lmgg" in little-endian
     const val MODEL_DIR_NAME = "whisper"
     const val MODEL_META_FILE_NAME = "model_meta.json"
     const val TEMP_IMPORT_FILE_NAME = "ggml-small.bin.importing"
@@ -21,9 +16,7 @@ object WhisperModelSpec {
 data class ImportedModelMetadata(
     val fileName: String,
     val sizeBytes: Long,
-    val sha256: String,
-    val importedAtMillis: Long,
-    val isMultilingualVerified: Boolean = true
+    val importedAtMillis: Long
 )
 
 sealed interface CaptionModelState {
@@ -40,7 +33,6 @@ sealed interface CaptionModelState {
         val fileName: String,
         val filePath: String,
         val sizeBytes: Long,
-        val sha256: String,
         val importedAtMillis: Long
     ) : CaptionModelState
 
@@ -48,6 +40,34 @@ sealed interface CaptionModelState {
         val message: String,
         val details: String? = null
     ) : CaptionModelState
+}
+
+/**
+ * Represents the currently selected editor timeline layer bound to the Caption tool.
+ * Audio is extracted automatically from VIDEO/AUDIO layers — no separate audio import needed.
+ */
+sealed interface CaptionLayerTarget {
+    data object NoProject : CaptionLayerTarget
+
+    data object NoLayerSelected : CaptionLayerTarget
+
+    data class NoAudioLayer(
+        val layerName: String,
+        val layerType: LayerType
+    ) : CaptionLayerTarget
+
+    data class MissingMediaSource(
+        val layerName: String,
+        val layerType: LayerType
+    ) : CaptionLayerTarget
+
+    data class Ready(
+        val layerId: String,
+        val layerName: String,
+        val layerType: LayerType,
+        val mediaUri: Uri,
+        val durationMs: Long
+    ) : CaptionLayerTarget
 }
 
 @Serializable
@@ -60,13 +80,14 @@ data class CaptionSegment(
 )
 
 data class CaptionJobResult(
+    val layerId: String,
     val detectedLanguageCode: String,
     val detectedLanguageName: String,
     val languageProbability: Float,
     val translatedToEnglish: Boolean,
     val segments: List<CaptionSegment>,
     val srtContent: String,
-    val audioFileName: String,
+    val sourceName: String,
     val durationMs: Long
 )
 
@@ -76,7 +97,7 @@ sealed interface CaptionProcessingState {
     data class Running(
         val progress: Int,
         val stage: String,
-        val audioFileName: String
+        val sourceName: String
     ) : CaptionProcessingState
 
     data class Success(
@@ -95,9 +116,7 @@ sealed interface CaptionProcessingState {
 data class CaptionUiState(
     val modelState: CaptionModelState = CaptionModelState.Checking,
     val processingState: CaptionProcessingState = CaptionProcessingState.Idle,
-    val selectedAudioUri: Uri? = null,
-    val selectedAudioName: String? = null,
-    val selectedAudioSizeBytes: Long = 0L,
+    val layerTarget: CaptionLayerTarget = CaptionLayerTarget.NoProject,
     val statusMessage: String? = null,
     val engineAvailable: Boolean = true,
     val engineInfo: String = "whisper.cpp 1.9.6 (CPU ARM64)",
@@ -107,5 +126,5 @@ data class CaptionUiState(
     val isImportingModel: Boolean get() = modelState is CaptionModelState.Importing
     val isProcessing: Boolean get() = processingState is CaptionProcessingState.Running
     val canStartCaptioning: Boolean
-        get() = engineAvailable && isModelReady && selectedAudioUri != null && !isProcessing && !isImportingModel
+        get() = engineAvailable && isModelReady && layerTarget is CaptionLayerTarget.Ready && !isProcessing && !isImportingModel
 }

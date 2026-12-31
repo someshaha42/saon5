@@ -1,6 +1,7 @@
 package com.example
 
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -17,15 +18,19 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.core.model.LayerType
 import com.example.core.model.ProjectPanelMode
+import com.example.features.caption.CaptionLayerTarget
 import com.example.features.caption.CaptionScreen
 import com.example.features.caption.CaptionViewModel
 import com.example.features.editor.AppRoute
@@ -130,6 +135,43 @@ class MainActivity : ComponentActivity() {
                         onBack = { viewModel.closeSettings() }
                     )
                     AppRoute.CAPTION -> {
+                        val layerTarget = remember(
+                            captionFromEditor,
+                            state.activeProject,
+                            state.selectedLayerId,
+                            state.resolvedMediaUris
+                        ) {
+                            val project = if (captionFromEditor) state.activeProject else null
+                            when {
+                                project == null -> CaptionLayerTarget.NoProject
+                                state.selectedLayerId == null -> CaptionLayerTarget.NoLayerSelected
+                                else -> {
+                                    val layer = project.layers.firstOrNull { it.id == state.selectedLayerId }
+                                    when {
+                                        layer == null -> CaptionLayerTarget.NoLayerSelected
+                                        layer.type != LayerType.VIDEO && layer.type != LayerType.AUDIO ->
+                                            CaptionLayerTarget.NoAudioLayer(layer.name, layer.type)
+                                        else -> {
+                                            val uriString = state.resolvedMediaUris[layer.id] ?: layer.mediaUri
+                                            if (uriString.isNullOrBlank()) {
+                                                CaptionLayerTarget.MissingMediaSource(layer.name, layer.type)
+                                            } else {
+                                                CaptionLayerTarget.Ready(
+                                                    layerId = layer.id,
+                                                    layerName = layer.name,
+                                                    layerType = layer.type,
+                                                    mediaUri = Uri.parse(uriString),
+                                                    durationMs = layer.durationUs / 1000L
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        LaunchedEffect(layerTarget) {
+                            captionViewModel.bindLayerTarget(layerTarget)
+                        }
                         BackHandler {
                             viewModel.closeCaption()
                         }
@@ -140,7 +182,6 @@ class MainActivity : ComponentActivity() {
                             onBack = { viewModel.closeCaption() },
                             onImportModelUri = { captionViewModel.importOrReplaceModel(it) },
                             onCancelModelImport = { captionViewModel.cancelModelImport() },
-                            onSelectAudioUri = { captionViewModel.selectAudio(it) },
                             onStartCaptioning = { captionViewModel.startCaptioning() },
                             onCancelCaptioning = { captionViewModel.cancelCaptioning() },
                             onSaveSrtUri = { captionViewModel.saveSrtToUri(it) },

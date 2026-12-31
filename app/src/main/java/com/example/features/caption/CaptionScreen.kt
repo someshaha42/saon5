@@ -46,6 +46,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.core.model.LayerType
 import com.example.ui.components.navyAmbientBackdrop
 import com.example.ui.icons.AppIcons
 import com.example.ui.theme.InterFont
@@ -55,8 +56,9 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
- * Full-featured Offline English Caption Screen powered by the locally integrated
- * official whisper.cpp + GGML CPU engine and a manually imported `ggml-small.bin`.
+ * Offline English Caption Screen powered by the locally integrated official whisper.cpp + GGML CPU engine.
+ * Extracts audio directly from the currently selected VIDEO or AUDIO layer in the editor timeline —
+ * no separate audio import required.
  */
 @Composable
 fun CaptionScreen(
@@ -66,7 +68,6 @@ fun CaptionScreen(
     onBack: () -> Unit,
     onImportModelUri: (android.net.Uri) -> Unit,
     onCancelModelImport: () -> Unit,
-    onSelectAudioUri: (android.net.Uri) -> Unit,
     onStartCaptioning: () -> Unit,
     onCancelCaptioning: () -> Unit,
     onSaveSrtUri: (android.net.Uri) -> Unit,
@@ -79,12 +80,6 @@ fun CaptionScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) onImportModelUri(uri)
-    }
-
-    val audioPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) onSelectAudioUri(uri)
     }
 
     val srtSaveLauncher = rememberLauncherForActivityResult(
@@ -134,7 +129,6 @@ fun CaptionScreen(
                 modifier = Modifier.weight(1f)
             )
 
-            // Offline indicator pill
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(16.dp))
@@ -163,7 +157,6 @@ fun CaptionScreen(
             }
         }
 
-        // Scrollable body
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -177,7 +170,6 @@ fun CaptionScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Native engine warning if library failed to load
                 if (!state.engineAvailable) {
                     item(key = "engine_error") {
                         CaptionErrorBanner(
@@ -187,7 +179,6 @@ fun CaptionScreen(
                     }
                 }
 
-                // Inline dismissible status message
                 if (!state.statusMessage.isNullOrBlank()) {
                     item(key = "status_banner") {
                         Row(
@@ -221,7 +212,7 @@ fun CaptionScreen(
                     }
                 }
 
-                // Card 1: Whisper Small Model (Manual Import Only)
+                // Card 1: Whisper Small Model (Direct fast import, no SHA-256 check)
                 item(key = "model_card") {
                     WhisperModelCard(
                         modelState = state.modelState,
@@ -231,12 +222,12 @@ fun CaptionScreen(
                     )
                 }
 
-                // Card 2: Audio File Selection & Processing
-                item(key = "audio_card") {
-                    AudioProcessingCard(
+                // Card 2: Selected Timeline Layer (No separate audio import)
+                item(key = "layer_card") {
+                    SelectedLayerCaptionCard(
                         state = state,
-                        onSelectAudioClick = {
-                            audioPickerLauncher.launch(arrayOf("audio/*", "video/*"))
+                        onGoToTimelineOrHome = {
+                            if (showBottomTabBar) onSelectHomeTab() else onBack()
                         },
                         onStartClick = onStartCaptioning,
                         onCancelClick = onCancelCaptioning
@@ -250,7 +241,7 @@ fun CaptionScreen(
                             result = successResult,
                             onDownloadSrt = {
                                 srtSaveLauncher.launch(
-                                    SrtFormatter.suggestedSrtFileName(successResult.audioFileName)
+                                    SrtFormatter.suggestedSrtFileName(successResult.sourceName)
                                 )
                             },
                             onCopySrt = onCopySrt
@@ -354,7 +345,7 @@ private fun WhisperModelCard(
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Icon(
-                        imageVector = AppIcons.Caption.verified,
+                        imageVector = AppIcons.Common.checkCircle,
                         contentDescription = null,
                         tint = palette.successGreen,
                         modifier = Modifier.size(13.dp)
@@ -401,12 +392,6 @@ private fun WhisperModelCard(
                     fontFamily = InterFont,
                     fontSize = 12.sp,
                     lineHeight = 17.sp
-                )
-                Text(
-                    text = "SHA-256: ${WhisperModelSpec.EXPECTED_MODEL_SHA256.take(16)}…${WhisperModelSpec.EXPECTED_MODEL_SHA256.takeLast(8)}",
-                    color = palette.textMuted,
-                    fontFamily = JetBrainsMonoFont,
-                    fontSize = 11.sp
                 )
                 Button(
                     onClick = onImportClick,
@@ -498,10 +483,12 @@ private fun WhisperModelCard(
                             color = palette.textPrimary,
                             fontFamily = JetBrainsMonoFont,
                             fontWeight = FontWeight.Medium,
-                            fontSize = 13.sp
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${WhisperModelManager.formatSizeMb(modelState.sizeBytes)} • SHA-256 ${modelState.sha256.take(10)}…",
+                            text = "${WhisperModelManager.formatSizeMb(modelState.sizeBytes)} • Saved offline",
                             color = palette.textSecondary,
                             fontFamily = InterFont,
                             fontSize = 11.sp
@@ -557,9 +544,9 @@ private fun WhisperModelCard(
 }
 
 @Composable
-private fun AudioProcessingCard(
+private fun SelectedLayerCaptionCard(
     state: CaptionUiState,
-    onSelectAudioClick: () -> Unit,
+    onGoToTimelineOrHome: () -> Unit,
     onStartClick: () -> Unit,
     onCancelClick: () -> Unit
 ) {
@@ -567,6 +554,7 @@ private fun AudioProcessingCard(
     val running = state.processingState as? CaptionProcessingState.Running
     val errorState = state.processingState as? CaptionProcessingState.Error
     val cancelledState = state.processingState as? CaptionProcessingState.Cancelled
+    val target = state.layerTarget
 
     Column(
         modifier = Modifier
@@ -582,13 +570,13 @@ private fun AudioProcessingCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Icon(
-                imageVector = AppIcons.Media.audioFile,
+                imageVector = AppIcons.Editor.layers,
                 contentDescription = null,
                 tint = palette.accentBlue,
                 modifier = Modifier.size(20.dp)
             )
             Text(
-                text = stringResource(R.string.caption_audio_section_title),
+                text = stringResource(R.string.caption_layer_section_title),
                 color = palette.textPrimary,
                 fontFamily = InterFont,
                 fontWeight = FontWeight.SemiBold,
@@ -596,171 +584,241 @@ private fun AudioProcessingCard(
             )
         }
 
-        if (state.selectedAudioName != null) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(palette.cardRecessed)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
+        when (target) {
+            is CaptionLayerTarget.NoProject -> {
+                Text(
+                    text = stringResource(R.string.caption_no_project_hint),
+                    color = palette.textSecondary,
+                    fontFamily = InterFont,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp
+                )
+                OutlinedButton(
+                    onClick = onGoToTimelineOrHome,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("caption_open_projects_button")
+                ) {
                     Text(
-                        text = state.selectedAudioName,
-                        color = palette.textPrimary,
+                        text = stringResource(R.string.caption_open_projects),
                         fontFamily = InterFont,
                         fontWeight = FontWeight.Medium,
-                        fontSize = 13.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        fontSize = 14.sp
                     )
-                    if (state.selectedAudioSizeBytes > 0L) {
+                }
+            }
+            is CaptionLayerTarget.NoLayerSelected -> {
+                CaptionInfoBanner(
+                    title = stringResource(R.string.caption_select_layer_title),
+                    message = stringResource(R.string.caption_select_layer_body)
+                )
+                OutlinedButton(
+                    onClick = onGoToTimelineOrHome,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("caption_go_timeline_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.caption_go_to_timeline),
+                        fontFamily = InterFont,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 14.sp
+                    )
+                }
+            }
+            is CaptionLayerTarget.NoAudioLayer -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.cardRecessed)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = AppIcons.Media.imageOutlined,
+                        contentDescription = null,
+                        tint = palette.textSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = WhisperModelManager.formatSizeMb(state.selectedAudioSizeBytes),
+                            text = target.layerName,
+                            color = palette.textPrimary,
+                            fontFamily = InterFont,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${target.layerType.name} • No audio track",
+                            color = palette.textSecondary,
+                            fontFamily = InterFont,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+                Text(
+                    text = stringResource(R.string.caption_photo_no_audio_hint),
+                    color = palette.textSecondary,
+                    fontFamily = InterFont,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp
+                )
+            }
+            is CaptionLayerTarget.MissingMediaSource -> {
+                CaptionInfoBanner(
+                    title = target.layerName,
+                    message = stringResource(R.string.caption_missing_source_hint)
+                )
+            }
+            is CaptionLayerTarget.Ready -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.cardRecessed)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = if (target.layerType == LayerType.VIDEO) {
+                            AppIcons.Media.videoFile
+                        } else {
+                            AppIcons.Media.audioFile
+                        },
+                        contentDescription = null,
+                        tint = palette.accentBlue,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = target.layerName,
+                            color = palette.textPrimary,
+                            fontFamily = InterFont,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${target.layerType.name} • ${formatShortDuration(target.durationMs)}",
                             color = palette.textSecondary,
                             fontFamily = JetBrainsMonoFont,
                             fontSize = 11.sp
                         )
                     }
                 }
-                TextButton(
-                    onClick = onSelectAudioClick,
-                    enabled = !state.isProcessing,
-                    modifier = Modifier.testTag("caption_change_audio_button")
-                ) {
-                    Text(
-                        text = stringResource(R.string.caption_change_audio),
-                        fontFamily = InterFont,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-        } else {
-            OutlinedButton(
-                onClick = onSelectAudioClick,
-                enabled = !state.isProcessing,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("caption_select_audio_button")
-            ) {
-                Icon(
-                    imageVector = AppIcons.Media.musicNote,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = stringResource(R.string.caption_select_audio),
-                    fontFamily = InterFont,
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 14.sp
-                )
             }
         }
 
-        Text(
-            text = stringResource(R.string.caption_auto_policy),
-            color = palette.textSecondary,
-            fontFamily = InterFont,
-            fontSize = 12.sp,
-            lineHeight = 17.sp
-        )
+        if (target is CaptionLayerTarget.Ready) {
+            Text(
+                text = stringResource(R.string.caption_auto_policy),
+                color = palette.textSecondary,
+                fontFamily = InterFont,
+                fontSize = 12.sp,
+                lineHeight = 17.sp
+            )
 
-        AnimatedVisibility(visible = running != null) {
-            if (running != null) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    LinearProgressIndicator(
-                        progress = { (running.progress / 100f).coerceIn(0f, 1f) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(3.dp)),
-                        color = palette.accentBlue,
-                        trackColor = palette.cardRecessed,
-                        strokeCap = StrokeCap.Round
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = running.stage,
-                            color = palette.textPrimary,
-                            fontFamily = InterFont,
-                            fontSize = 12.sp,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "${running.progress}%",
+            AnimatedVisibility(visible = running != null) {
+                if (running != null) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        LinearProgressIndicator(
+                            progress = { (running.progress / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp)),
                             color = palette.accentBlue,
-                            fontFamily = JetBrainsMonoFont,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 12.sp
+                            trackColor = palette.cardRecessed,
+                            strokeCap = StrokeCap.Round
                         )
-                    }
-                    OutlinedButton(
-                        onClick = onCancelClick,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("caption_cancel_job_button")
-                    ) {
-                        Icon(
-                            imageVector = AppIcons.Common.close,
-                            contentDescription = null,
-                            tint = palette.dangerRed,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(R.string.caption_cancel),
-                            color = palette.dangerRed,
-                            fontFamily = InterFont,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.sp
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = running.stage,
+                                color = palette.textPrimary,
+                                fontFamily = InterFont,
+                                fontSize = 12.sp,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${running.progress}%",
+                                color = palette.accentBlue,
+                                fontFamily = JetBrainsMonoFont,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onCancelClick,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("caption_cancel_job_button")
+                        ) {
+                            Icon(
+                                imageVector = AppIcons.Common.close,
+                                contentDescription = null,
+                                tint = palette.dangerRed,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.caption_cancel),
+                                color = palette.dangerRed,
+                                fontFamily = InterFont,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp
+                            )
+                        }
                     }
                 }
             }
-        }
 
-        if (running == null) {
-            Button(
-                onClick = onStartClick,
-                enabled = state.canStartCaptioning,
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = palette.accentBlue,
-                    contentColor = palette.onPrimaryAction,
-                    disabledContainerColor = palette.cardElevated,
-                    disabledContentColor = palette.textMuted
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("caption_generate_button")
-            ) {
-                Icon(
-                    imageVector = AppIcons.Caption.closedCaption,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = stringResource(R.string.caption_generate),
-                    fontFamily = InterFont,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 14.sp
-                )
+            if (running == null) {
+                Button(
+                    onClick = onStartClick,
+                    enabled = state.canStartCaptioning,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = palette.accentBlue,
+                        contentColor = palette.onPrimaryAction,
+                        disabledContainerColor = palette.cardElevated,
+                        disabledContentColor = palette.textMuted
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("caption_generate_button")
+                ) {
+                    Icon(
+                        imageVector = AppIcons.Caption.closedCaption,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.caption_generate),
+                        fontFamily = InterFont,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp
+                    )
+                }
             }
         }
 
@@ -934,6 +992,38 @@ private fun CaptionSegmentRow(segment: CaptionSegment) {
             fontFamily = InterFont,
             fontSize = 14.sp,
             lineHeight = 20.sp
+        )
+    }
+}
+
+@Composable
+private fun CaptionInfoBanner(
+    title: String,
+    message: String
+) {
+    val palette = LocalS5Palette.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(palette.accentBlueSurface)
+            .border(1.dp, palette.accentBlue.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(
+            text = title,
+            color = palette.accentBlue,
+            fontFamily = InterFont,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 13.sp
+        )
+        Text(
+            text = message,
+            color = palette.textPrimary,
+            fontFamily = InterFont,
+            fontSize = 12.sp,
+            lineHeight = 17.sp
         )
     }
 }
