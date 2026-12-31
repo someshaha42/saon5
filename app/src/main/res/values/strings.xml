@@ -8,9 +8,6 @@
     <string name="select_action">Select</string>
     <string name="done_action">Done</string>
     <string name="new_project">New project</string>
-    <string name="export_1080p">1080p Export</string>
-    <string name="export_720p">720p Export</string>
-    <string name="export_4k">4K Export</string>
     <string name="thumbnail_label">Thumbnail</string>
     <string name="tool_media">Media</string>
     <string name="tool_transform">Transform</string>
@@ -28,6 +25,7 @@
     <string name="tool_eraser">Eraser</string>
     <string name="tool_volume">Volume</string>
     <string name="tool_export">Export</string>
+    <string name="tool_project_settings">Canvas</string>
     <string name="action_apply">Apply</string>
     <string name="action_cancel">Cancel</string>
     <string name="action_reset">Reset</string>
@@ -35,8 +33,6 @@
     <string name="action_add_point">Add Point</string>
     <string name="action_delete_point">Delete Point</string>
     <string name="action_save_video">Save as Video</string>
-    <string name="action_export_frame">Current Frame as PNG</string>
-    <string name="action_export_audio">Audio Only</string>
     <string name="settings_title">Settings</string>
     <string name="reset_setting">Reset setting</string>
     <string name="object_duration">Object duration</string>
@@ -66,9 +62,16 @@
     <string name="panel_canvas_background">Canvas Background</string>
     <string name="panel_intensity">Intensity</string>
     <string name="panel_create_project">Create Project</string>
-    <string name="panel_export">Export</string>
     <string name="panel_home">Home</string>
-    <string name="panel_settings_export_title">Settings &amp; Export</string>
+    <string name="panel_project_settings_title">Project Settings</string>
+    <string name="export_title">Export MP4</string>
+    <string name="export_output_settings">Output Settings</string>
+    <string name="export_resolution_label">Resolution (720p / 1080p)</string>
+    <string name="export_fps_label">Frame Rate (30 / 60 FPS)</string>
+    <string name="export_bitrate_label">Video Bitrate (7.5 – 25 Mbps)</string>
+    <string name="export_muxer_title">Media Muxer Container</string>
+    <string name="export_video_encoder_title">Video Encoder</string>
+    <string name="export_audio_encoder_title">Audio Encoder</string>
     <string name="export_processing_title">Exporting</string>
     <string name="export_complete_title">Saved to Gallery</string>
     <string name="export_error_title">Export Failed</string>
@@ -76,15 +79,5 @@
     <string name="export_share">Share</string>
     <string name="export_open_gallery">Open</string>
     <string name="export_retry">Retry</string>
-    <string name="export_back_settings">Back to Settings</string>
-    <string name="panel_gpu_engine">Export Engine · Graphics: Vulkan</string>
-    <string name="export_engine_badge">Graphics: Vulkan 1.3.247</string>
-    <string name="export_codec_label">Media Pipeline (Locked)</string>
-    <string name="export_resolution_label">Resolution (720p / 1080p / 4K)</string>
-    <string name="export_fps_label">Frame Rate (30 / 60 FPS)</string>
-    <string name="export_quality_label">Quality Preset</string>
     <string name="export_save_folder">Save to Folder</string>
-    <string name="export_bitrate_slider_label">Quality &amp; Bitrate</string>
-    <string name="export_low_label">Low</string>
-    <string name="export_high_label">High</string>
 </resources>

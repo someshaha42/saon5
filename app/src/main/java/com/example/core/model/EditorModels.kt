@@ -22,158 +22,9 @@ enum class AspectRatioPreset(val label: String, val ratio: Float) {
     CUSTOM("Custom", 9f / 16f)
 }
 
-@Serializable
-enum class ExportResolution(val label: String, val bitrateScale: Float) {
-    RES_720P("720p", 0.55f),
-    RES_1080P("1080p", 1.0f),
-    RES_1440P("1440p", 1.4f),
-    RES_2160P("2160p", 1.8f)
-}
-
-@Serializable
-enum class ExportFormatOption(val label: String, val historyFormat: String) {
-    MP4("MP4", "MP4")
-}
-
-@Serializable
-data class ProjectExportConfig(
-    val widthPx: Int = DEFAULT_WIDTH_PX,
-    val heightPx: Int = DEFAULT_HEIGHT_PX,
-    val frameRate: Int = DEFAULT_FRAME_RATE,
-    val videoBitrateMbps: Float = DEFAULT_VIDEO_BITRATE_MBPS,
-    val keyframeIntervalSec: Int = DEFAULT_KEYFRAME_INTERVAL_SEC,
-    val bitrateMode: String = DEFAULT_BITRATE_MODE,
-    val colorDepth: String = DEFAULT_COLOR_DEPTH,
-    val colorStandard: String = DEFAULT_COLOR_STANDARD,
-    val colorRange: String = DEFAULT_COLOR_RANGE,
-    val chromaSubsampling: String = DEFAULT_CHROMA_SUBSAMPLING,
-    val container: String = DEFAULT_CONTAINER,
-    val audioCodec: String = DEFAULT_AUDIO_CODEC,
-    val audioBitrateKbps: Int = DEFAULT_AUDIO_BITRATE_KBPS,
-    val sampleRateKhz: Int = DEFAULT_SAMPLE_RATE_KHZ,
-    val audioChannels: String = DEFAULT_AUDIO_CHANNELS,
-    val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
-    val videoCodec: String = DEFAULT_VIDEO_CODEC,
-    val codecProfile: String = DEFAULT_CODEC_PROFILE,
-    val qualityPreset: String = DEFAULT_QUALITY_PRESET,
-    val videoEncoderName: String = DEFAULT_VIDEO_ENCODER_NAME,
-    val audioEncoderName: String = DEFAULT_AUDIO_ENCODER_NAME,
-    val graphicsApi: String = DEFAULT_GRAPHICS_API
-) {
-    val resolutionLabel: String get() = "$widthPx × $heightPx"
-    val frameRateLabel: String get() = "$normalizedFrameRate FPS"
-    val keyframeIntervalLabel: String get() = "$keyframeIntervalSec sec"
-    val normalizedVideoBitrateMbps: Float
-        get() = videoBitrateMbps.coerceIn(MIN_VIDEO_BITRATE_MBPS, MAX_VIDEO_BITRATE_MBPS)
-    val videoBitrateLabel: String
-        get() {
-            val mbps = normalizedVideoBitrateMbps
-            return if (mbps % 1f == 0f) {
-                "${mbps.toInt()} Mbps"
-            } else {
-                "%.1f Mbps".format(java.util.Locale.US, mbps)
-            }
-        }
-    val audioBitrateLabel: String get() = "$DEFAULT_AUDIO_BITRATE_KBPS kbps"
-    val sampleRateLabel: String get() = "$DEFAULT_SAMPLE_RATE_KHZ kHz"
-    val isHevc: Boolean get() = true
-    val codecShortLabel: String get() = "HEVC"
-    val normalizedVideoMime: String get() = CODEC_HEVC
-    val normalizedFrameRate: Int get() = if (frameRate >= 45) 60 else 30
-    val graphicsApiLabel: String get() = "Graphics: Vulkan"
-
-    fun normalizedAudio(): ProjectExportConfig = copy(
-        container = DEFAULT_CONTAINER,
-        videoCodec = CODEC_HEVC,
-        codecProfile = DEFAULT_CODEC_PROFILE,
-        videoEncoderName = DEFAULT_VIDEO_ENCODER_NAME,
-        audioCodec = DEFAULT_AUDIO_CODEC,
-        audioEncoderName = DEFAULT_AUDIO_ENCODER_NAME,
-        audioBitrateKbps = DEFAULT_AUDIO_BITRATE_KBPS,
-        sampleRateKhz = DEFAULT_SAMPLE_RATE_KHZ,
-        audioChannels = DEFAULT_AUDIO_CHANNELS,
-        graphicsApi = DEFAULT_GRAPHICS_API,
-        frameRate = normalizedFrameRate,
-        videoBitrateMbps = normalizedVideoBitrateMbps
-    )
-
-    fun withQualityPreset(preset: String): ProjectExportConfig {
-        val shortSide = minOf(widthPx, heightPx)
-        val is4k = shortSide >= 1800
-        val is1080p = shortSide in 900..1799
-        val targetFps = if (frameRate >= 45) 60 else 30
-        val fpsScale = if (targetFps == 60) 1.35f else 1.0f
-        val baseMbps = when (preset.lowercase(java.util.Locale.US)) {
-            PRESET_STUDIO -> when {
-                is4k -> 45f
-                is1080p -> 24f
-                else -> 14f
-            }
-            PRESET_HIGH -> when {
-                is4k -> 32f
-                is1080p -> 16f
-                else -> 10f
-            }
-            else -> when {
-                is4k -> 20f
-                is1080p -> 10f
-                else -> 7.5f
-            }
-        }
-        val tunedMbps = (((baseMbps * fpsScale) * 2f).toInt() / 2f)
-            .coerceIn(MIN_VIDEO_BITRATE_MBPS, MAX_VIDEO_BITRATE_MBPS)
-        val gop = if (preset.equals(PRESET_STUDIO, ignoreCase = true)) 1 else 2
-        return normalizedAudio().copy(
-            qualityPreset = preset.lowercase(java.util.Locale.US),
-            frameRate = targetFps,
-            videoBitrateMbps = tunedMbps,
-            keyframeIntervalSec = gop,
-            audioBitrateKbps = DEFAULT_AUDIO_BITRATE_KBPS,
-            sampleRateKhz = DEFAULT_SAMPLE_RATE_KHZ,
-            audioChannels = DEFAULT_AUDIO_CHANNELS
-        )
-    }
-
-    companion object {
-        const val CURRENT_SCHEMA_VERSION = 2
-        const val CODEC_HEVC = "video/hevc"
-        const val CODEC_AAC_MIME = "audio/mp4a-latm"
-        const val DEFAULT_VIDEO_ENCODER_NAME = "c2.mtk.hevc.encoder"
-        const val DEFAULT_AUDIO_ENCODER_NAME = "c2.android.aac.encoder"
-        const val DEFAULT_GRAPHICS_API = "Vulkan 1.3.247"
-        const val MIN_VIDEO_BITRATE_MBPS = 7.5f
-        const val MAX_VIDEO_BITRATE_MBPS = 50f
-        const val PRESET_BALANCED = "balanced"
-        const val PRESET_HIGH = "high"
-        const val PRESET_STUDIO = "studio"
-
-        const val DEFAULT_WIDTH_PX = 1920
-        const val DEFAULT_HEIGHT_PX = 1080
-        const val DEFAULT_FRAME_RATE = 30
-        const val DEFAULT_VIDEO_BITRATE_MBPS = 16f
-        const val DEFAULT_KEYFRAME_INTERVAL_SEC = 2
-        const val DEFAULT_BITRATE_MODE = "VBR"
-        const val DEFAULT_COLOR_DEPTH = "8-bit YUV420"
-        const val DEFAULT_COLOR_STANDARD = "BT.709 (SDR)"
-        const val DEFAULT_COLOR_RANGE = "Limited 16-235"
-        const val DEFAULT_CHROMA_SUBSAMPLING = "YUV 4:2:0"
-        const val DEFAULT_CONTAINER = "MP4"
-        const val DEFAULT_AUDIO_CODEC = "AAC"
-        const val DEFAULT_AUDIO_BITRATE_KBPS = 192
-        const val DEFAULT_SAMPLE_RATE_KHZ = 48
-        const val DEFAULT_SAMPLE_RATE_HZ = 48_000
-        const val DEFAULT_AUDIO_CHANNELS = "Stereo"
-        const val DEFAULT_VIDEO_CODEC = CODEC_HEVC
-        const val DEFAULT_CODEC_PROFILE = "main"
-        const val DEFAULT_QUALITY_PRESET = PRESET_HIGH
-
-        fun fixed(): ProjectExportConfig = ProjectExportConfig()
-    }
-}
-
 enum class ProjectPanelMode {
     CREATE_PROJECT,
-    EDITOR_EXPORT
+    PROJECT_SETTINGS
 }
 
 @Serializable
@@ -1199,15 +1050,6 @@ enum class CanvasBackgroundMode {
 }
 
 @Serializable
-enum class CanvasExportBackground {
-    TRANSPARENT,
-    SOLID_BLACK,
-    SOLID_COLOR,
-    BLUR,
-    IMAGE
-}
-
-@Serializable
 data class CanvasBackgroundSettings(
     val mode: CanvasBackgroundMode = CanvasBackgroundMode.SOLID_COLOR,
     val colorArgb: Long = LIGHT_GREY_ARGB,
@@ -1215,26 +1057,6 @@ data class CanvasBackgroundSettings(
     val blurIntensity: Float = 0.5f,
     val imageUri: String? = null
 ) {
-    /**
-     * Checkerboard is strictly a preview-only transparency indicator.
-     * - PNG / alpha-capable exports resolve CHECKERBOARD to true [CanvasExportBackground.TRANSPARENT].
-     * - MP4 / Video exports resolve CHECKERBOARD to [CanvasExportBackground.SOLID_BLACK].
-     */
-    fun resolveForExport(format: String): CanvasExportBackground {
-        return when (mode) {
-            CanvasBackgroundMode.CHECKERBOARD -> {
-                if (format.contains("PNG", ignoreCase = true)) {
-                    CanvasExportBackground.TRANSPARENT
-                } else {
-                    CanvasExportBackground.SOLID_BLACK
-                }
-            }
-            CanvasBackgroundMode.SOLID_COLOR -> CanvasExportBackground.SOLID_COLOR
-            CanvasBackgroundMode.BLUR -> CanvasExportBackground.BLUR
-            CanvasBackgroundMode.IMAGE -> CanvasExportBackground.IMAGE
-        }
-    }
-
     companion object {
         const val PURE_BLACK_ARGB: Long = 0xFF000000L
         const val PURE_WHITE_ARGB: Long = 0xFFFFFFFFL
@@ -1263,7 +1085,6 @@ data class EditorProject(
     val layers: List<EditorLayer> = emptyList(),
     val keyframeTracks: Map<String, KeyframeTrack> = emptyMap(),
     val canvasBackground: CanvasBackgroundSettings = CanvasBackgroundSettings.defaultLightGrey(),
-    val exportConfig: ProjectExportConfig = ProjectExportConfig(),
     val sizeKb: Double = 1.8
 ) {
     val endingPointUs: Long
@@ -1278,18 +1099,6 @@ data class EditorProject(
         else -> aspectRatio.ratio.coerceIn(0.3f, 3.0f)
     }
 }
-
-@Serializable
-data class ExportHistoryEntry(
-    val id: String,
-    val projectName: String,
-    val resolution: String,
-    val fps: Int,
-    val format: String,
-    val exportedAtMillis: Long,
-    val sizeMb: Float,
-    val backgroundMode: String = "Default"
-)
 
 @Serializable
 data class EditorSettings(

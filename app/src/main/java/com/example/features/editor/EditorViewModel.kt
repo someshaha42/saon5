@@ -6,9 +6,9 @@ import android.net.Uri
 import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.core.export.AppExportManager
-import com.example.core.export.ExportCacheStore
+import com.example.core.export.ExportConfig
 import com.example.core.export.ExportState
+import com.example.core.export.Mp4ExportEngine
 import com.example.core.model.AspectRatioPreset
 import com.example.core.model.BezierControlPoint
 import com.example.core.model.BezierCurveData
@@ -17,7 +17,6 @@ import com.example.core.model.BounceCurveData
 import com.example.core.model.CanvasBackgroundMode
 import com.example.core.model.CanvasBackgroundSettings
 import com.example.core.model.CanvasBackgroundTarget
-import com.example.core.model.CanvasExportBackground
 import com.example.core.model.ChangedProperty
 import com.example.core.model.ClipSpeedPreset
 import com.example.core.model.CropSettings
@@ -34,10 +33,6 @@ import com.example.core.model.EraserMaskData
 import com.example.core.model.LayerMaskData
 import com.example.core.model.LayerMaskShape
 import com.example.core.model.MaskStroke
-import com.example.core.model.ExportFormatOption
-import com.example.core.model.ExportHistoryEntry
-import com.example.core.model.ExportResolution
-import com.example.core.model.ProjectExportConfig
 import com.example.core.model.FilterSettings
 import com.example.core.model.GraphEditorState
 import com.example.core.model.GraphKeyframePoint
@@ -125,25 +120,18 @@ data class S5UiState(
     val timelineZoomPxPerSec: Float = 68f,
     val playback: PlaybackState = PlaybackState(),
     val settings: EditorSettings = EditorSettings(),
-    val exportHistory: List<ExportHistoryEntry> = emptyList(),
     val sortOrder: SortOrder = SortOrder.DATE_MODIFIED,
     val isSelectionModeHome: Boolean = false,
     val selectedHomeProjectIds: Set<String> = emptySet(),
     val showCreateProjectSheet: Boolean = false,
-    val createProjectConfig: ProjectExportConfig = ProjectExportConfig(),
     val createProjectAspectRatio: AspectRatioPreset = AspectRatioPreset.RATIO_9_16,
     val createProjectCustomWidth: Int = 1080,
     val createProjectCustomHeight: Int = 1920,
     val createProjectBackground: CanvasBackgroundSettings = CanvasBackgroundSettings.defaultLightGrey(),
+    val showProjectSettingsSheet: Boolean = false,
     val showExportSheet: Boolean = false,
+    val exportConfig: ExportConfig = ExportConfig(),
     val exportState: ExportState = ExportState.Idle,
-    val exportResolution: ExportResolution = ExportResolution.RES_1080P,
-    val isExporting: Boolean = false,
-    val activeExportFormat: String? = null,
-    val activeExportProjectId: String? = null,
-    val activeExportProjectName: String? = null,
-    val exportProgress: Float = 0f,
-    val exportMessage: String? = null,
     val statusToast: String? = null,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
@@ -231,7 +219,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private var activeGestureObjectId: String? = null
     private var activeGestureSource: TransformSource = TransformSource.TWO_FINGER_PINCH_ROTATE
     private var activeGestureDirty: Boolean = false
-    private var lastHandledExportCompletionId: Long = AppExportManager.state.value.completionEventId
+    private var exportJob: Job? = null
     private val savedPanelDrafts = mutableMapOf<Pair<String, OptionPanelType>, SavedPanelDraft>()
 
     private data class SavedPanelDraft(
@@ -270,36 +258,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val loadedProjects = repository.loadProjects()
             val loadedSettings = repository.loadSettings()
-            val loadedExports = repository.loadExports()
             _uiState.update {
                 it.copy(
                     projects = loadedProjects,
-                    settings = loadedSettings,
-                    exportHistory = loadedExports
+                    settings = loadedSettings
                 )
-            }
-        }
-        viewModelScope.launch {
-            AppExportManager.state.collect { snapshot ->
-                val justCompleted = snapshot.completionEventId > lastHandledExportCompletionId
-                if (justCompleted) {
-                    lastHandledExportCompletionId = snapshot.completionEventId
-                }
-                _uiState.update { cur ->
-                    cur.copy(
-                        exportState = snapshot.exportState,
-                        isExporting = snapshot.isExporting,
-                        activeExportFormat = snapshot.activeExportFormat,
-                        activeExportProjectId = snapshot.projectId,
-                        activeExportProjectName = snapshot.projectName,
-                        exportProgress = snapshot.exportProgress,
-                        exportMessage = snapshot.exportMessage,
-                        exportHistory = snapshot.latestHistory ?: cur.exportHistory
-                    )
-                }
-                if (justCompleted && !snapshot.lastSavedFolder.isNullOrBlank()) {
-                    showToast("Saved to ${snapshot.lastSavedFolder}")
-                }
             }
         }
     }
@@ -310,9 +273,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val project = _uiState.value.projects.firstOrNull { it.id == projectId } ?: return
         historyService.clear()
         savedPanelDrafts.clear()
-        if (AppExportManager.state.value.projectId != project.id) {
-            AppExportManager.resetIfNotRunning()
-        }
         val firstLayer = project.layers.lastOrNull()
         val durationSec = (project.endingPointUs / 1_000_000f).coerceAtLeast(1f)
         val initialZoomPxPerSec = when {
@@ -349,7 +309,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update {
             it.copy(
                 showCreateProjectSheet = true,
-                createProjectConfig = ProjectExportConfig(),
                 createProjectAspectRatio = AspectRatioPreset.RATIO_9_16,
                 createProjectCustomWidth = 1080,
                 createProjectCustomHeight = 1920,
@@ -360,10 +319,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun dismissCreateProjectPanel() {
         _uiState.update { it.copy(showCreateProjectSheet = false) }
-    }
-
-    fun updateCreateProjectConfig(config: ProjectExportConfig) {
-        _uiState.update { it.copy(createProjectConfig = config) }
     }
 
     fun setCreateProjectAspectRatio(preset: AspectRatioPreset) {
@@ -391,8 +346,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             aspectRatio = st.createProjectAspectRatio,
             customAspectWidth = st.createProjectCustomWidth,
             customAspectHeight = st.createProjectCustomHeight,
-            canvasBackground = st.createProjectBackground,
-            exportConfig = st.createProjectConfig
+            canvasBackground = st.createProjectBackground
         )
         val updated = listOf(project) + st.projects
         _uiState.update {
@@ -421,7 +375,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 editorMode = EditorMode.NORMAL,
                 activeOptionPanel = null,
                 activeOverlay = OverlayScreen.NONE,
-                showExportSheet = false
+                showProjectSettingsSheet = false
             )
         }
     }
@@ -459,7 +413,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun deleteProject(projectId: String) {
-        ExportCacheStore.deleteProjectCache(getApplication(), projectId)
         _uiState.update { state ->
             val remaining = state.projects.filterNot { it.id == projectId }
             state.copy(
@@ -524,10 +477,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 customAspectHeight = safeH
             )
         }
-    }
-
-    fun updateProjectExportConfig(config: ProjectExportConfig) {
-        updateActiveProject(pushUndo = false) { it.copy(exportConfig = config) }
     }
 
     fun updateProjectCanvasBackground(background: CanvasBackgroundSettings) {
@@ -650,10 +599,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     // ---- Layers & Timeline ----
-
-    fun setExportResolution(resolution: ExportResolution) {
-        _uiState.update { it.copy(exportResolution = resolution) }
-    }
 
     fun selectLayer(layerId: String?, toggleIfSame: Boolean = false) {
         if (_uiState.value.playback.isPlaying) stopPlayback()
@@ -3743,101 +3688,58 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(activeOverlay = OverlayScreen.NONE) }
     }
 
-    // ---- Export Flow ----
+    // ---- Project Settings Sheet ----
 
-    fun showExportSheet(show: Boolean) {
-        if (!show) {
-            val running = AppExportManager.isRunning()
-            _uiState.update {
-                it.copy(
-                    showExportSheet = false,
-                    exportMessage = null
-                )
-            }
-            if (running) {
-                showToast("Exporting in background")
-            } else {
-                AppExportManager.resetIfNotRunning()
-            }
-        } else {
-            _uiState.update {
-                it.copy(
-                    showExportSheet = true,
-                    exportMessage = null
-                )
-            }
-        }
+    fun showProjectSettingsSheet(show: Boolean) {
+        _uiState.update { it.copy(showProjectSettingsSheet = show) }
     }
 
-    fun openActiveExport() {
-        val targetId = AppExportManager.state.value.projectId ?: _uiState.value.activeProjectId
-        if (targetId != null && _uiState.value.activeProjectId != targetId) {
-            openProject(targetId)
-        }
-        showExportSheet(true)
+    // ---- MP4 HEVC + AAC Export ----
+
+    fun showExportSheet(show: Boolean) {
+        _uiState.update { it.copy(showExportSheet = show) }
+    }
+
+    fun updateExportConfig(config: ExportConfig) {
+        _uiState.update { it.copy(exportConfig = config) }
     }
 
     fun resetExportState() {
-        AppExportManager.resetIfNotRunning()
+        _uiState.update { it.copy(exportState = ExportState.Idle) }
+    }
+
+    fun startExport() {
+        if (exportJob?.isActive == true) return
+        val project = _uiState.value.activeProject ?: return
+        val config = _uiState.value.exportConfig
+        stopPlayback()
+        _uiState.update {
+            it.copy(
+                showExportSheet = true,
+                exportState = ExportState.Running(0f, "Preparing MP4 export...")
+            )
+        }
+        exportJob = viewModelScope.launch {
+            try {
+                val result = Mp4ExportEngine.export(
+                    context = getApplication(),
+                    project = project,
+                    config = config
+                ) { running ->
+                    _uiState.update { it.copy(exportState = running) }
+                }
+                _uiState.update { it.copy(exportState = result) }
+            } catch (_: CancellationException) {
+                _uiState.update { it.copy(exportState = ExportState.Idle) }
+                showToast("Export cancelled")
+            }
+        }
     }
 
     fun cancelExport() {
-        AppExportManager.cancelExport()
-        _uiState.update {
-            it.copy(
-                isExporting = false,
-                activeExportFormat = null,
-                exportProgress = 0f,
-                exportMessage = null,
-                exportState = ExportState.Idle
-            )
-        }
-        showToast("Export cancelled")
-    }
-
-    fun runUnifiedExport(
-        capturePreview: (suspend () -> Bitmap?)? = null,
-        previewFrameSize: IntSize = IntSize.Zero
-    ) {
-        if (AppExportManager.isRunning()) {
-            _uiState.update { it.copy(showExportSheet = true) }
-            return
-        }
-        val project = _uiState.value.activeProject ?: return
-        val application = getApplication<Application>()
-        stopPlayback()
-
-        viewModelScope.launch {
-            if (AppExportManager.isRunning()) {
-                _uiState.update { it.copy(showExportSheet = true) }
-                return@launch
-            }
-            val fallbackBmp = runCatching { capturePreview?.invoke() }.getOrNull()
-            val alreadyDone = AppExportManager.tryShowExistingExport(
-                application = application,
-                project = project,
-                fallbackPreviewBitmap = fallbackBmp
-            )
-            if (alreadyDone) {
-                _uiState.update { it.copy(showExportSheet = true) }
-                showToast("Already exported")
-                return@launch
-            }
-            val frameW = if (previewFrameSize.width > 0) previewFrameSize.width else (fallbackBmp?.width ?: 720)
-            val frameH = if (previewFrameSize.height > 0) previewFrameSize.height else (fallbackBmp?.height ?: 1280)
-            AppExportManager.startExport(
-                application = application,
-                project = project,
-                previewFrameWidthPx = frameW,
-                previewFrameHeightPx = frameH,
-                fallbackPreviewBitmap = fallbackBmp
-            )
-            _uiState.update { it.copy(showExportSheet = true) }
-        }
-    }
-
-    fun runExport(resolution: String, fps: Int, format: String, estimatedMb: Float) {
-        runUnifiedExport()
+        exportJob?.cancel()
+        exportJob = null
+        _uiState.update { it.copy(exportState = ExportState.Idle) }
     }
 
     // ---- Helpers ----

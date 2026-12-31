@@ -5,7 +5,6 @@ import com.example.core.model.AspectRatioPreset
 import com.example.core.model.EditorLayer
 import com.example.core.model.EditorProject
 import com.example.core.model.EditorSettings
-import com.example.core.model.ExportHistoryEntry
 import com.example.core.model.LayerType
 import com.example.core.model.TransformState
 import kotlinx.coroutines.Dispatchers
@@ -20,7 +19,7 @@ import java.util.UUID
 
 /**
  * Offline-first native JSON persistence repository using Kotlin Serialization.
- * Stores projects, export history, and user settings inside app-private filesDir.
+ * Stores projects and user settings inside app-private filesDir.
  */
 class ProjectRepository(private val context: Context) {
 
@@ -32,7 +31,6 @@ class ProjectRepository(private val context: Context) {
 
     private val projectsFile: File get() = File(context.filesDir, "s5_projects.json")
     private val settingsFile: File get() = File(context.filesDir, "s5_settings.json")
-    private val exportsFile: File get() = File(context.filesDir, "s5_exports.json")
 
     suspend fun loadProjects(): List<EditorProject> = withContext(Dispatchers.IO) {
         if (!projectsFile.exists()) {
@@ -65,19 +63,6 @@ class ProjectRepository(private val context: Context) {
         }
     }
 
-    suspend fun loadExports(): List<ExportHistoryEntry> = withContext(Dispatchers.IO) {
-        if (!exportsFile.exists()) return@withContext emptyList()
-        runCatching {
-            json.decodeFromString<List<ExportHistoryEntry>>(exportsFile.readText())
-        }.getOrDefault(emptyList())
-    }
-
-    suspend fun saveExports(entries: List<ExportHistoryEntry>) = withContext(Dispatchers.IO) {
-        runCatching {
-            exportsFile.writeText(json.encodeToString(entries))
-        }
-    }
-
     fun createNewProject(
         name: String? = null,
         includeDemoClip: Boolean = false,
@@ -85,9 +70,7 @@ class ProjectRepository(private val context: Context) {
         customAspectWidth: Int = 1080,
         customAspectHeight: Int = 1920,
         canvasBackground: com.example.core.model.CanvasBackgroundSettings =
-            com.example.core.model.CanvasBackgroundSettings.defaultLightGrey(),
-        exportConfig: com.example.core.model.ProjectExportConfig =
-            com.example.core.model.ProjectExportConfig()
+            com.example.core.model.CanvasBackgroundSettings.defaultLightGrey()
     ): EditorProject {
         val now = System.currentTimeMillis()
         val dateStamp = SimpleDateFormat("yyyyMMdd", Locale.getDefault()).format(Date(now))
@@ -119,7 +102,6 @@ class ProjectRepository(private val context: Context) {
             customAspectHeight = customAspectHeight,
             layers = layers,
             canvasBackground = canvasBackground,
-            exportConfig = exportConfig,
             sizeKb = if (includeDemoClip) 12.4 else 1.8
         )
     }

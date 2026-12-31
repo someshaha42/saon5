@@ -30,7 +30,7 @@ import com.example.features.editor.AppRoute
 import com.example.features.editor.EditorScreen
 import com.example.features.editor.EditorViewModel
 import com.example.features.home.HomeScreen
-import com.example.features.panels.ProjectSettingsExportPanel
+import com.example.features.panels.ProjectSettingsPanel
 import com.example.features.settings.SettingsScreen
 import com.example.ui.theme.S5EditorTheme
 
@@ -76,12 +76,8 @@ class MainActivity : ComponentActivity() {
             S5EditorTheme(themeMode = state.settings.themeMode) {
                 when (state.route) {
                     AppRoute.HOME -> {
-                        BackHandler(enabled = state.showCreateProjectSheet || state.isExporting) {
-                            if (state.showCreateProjectSheet) {
-                                viewModel.dismissCreateProjectPanel()
-                            } else if (state.isExporting) {
-                                moveTaskToBack(true)
-                            }
+                        BackHandler(enabled = state.showCreateProjectSheet) {
+                            viewModel.dismissCreateProjectPanel()
                         }
                         Box(modifier = Modifier.fillMaxSize()) {
                             HomeScreen(
@@ -95,22 +91,19 @@ class MainActivity : ComponentActivity() {
                                 onChangeSort = { viewModel.setSortOrder(it) },
                                 onToggleSelectMode = { viewModel.toggleHomeSelectionMode() },
                                 onToggleSelectProject = { viewModel.toggleHomeProjectSelection(it) },
-                                onDeleteSelected = { viewModel.deleteSelectedHomeProjects() },
-                                onOpenActiveExport = { viewModel.openActiveExport() }
+                                onDeleteSelected = { viewModel.deleteSelectedHomeProjects() }
                             )
                             AnimatedVisibility(
                                 visible = state.showCreateProjectSheet,
                                 enter = slideInVertically(tween(260)) { it / 6 } + fadeIn(tween(220)),
                                 exit = slideOutVertically(tween(220)) { it / 6 } + fadeOut(tween(180))
                             ) {
-                                ProjectSettingsExportPanel(
+                                ProjectSettingsPanel(
                                     mode = ProjectPanelMode.CREATE_PROJECT,
-                                    config = state.createProjectConfig,
                                     aspectRatio = state.createProjectAspectRatio,
                                     customWidth = state.createProjectCustomWidth,
                                     customHeight = state.createProjectCustomHeight,
                                     canvasBackground = state.createProjectBackground,
-                                    onUpdateConfig = { viewModel.updateCreateProjectConfig(it) },
                                     onSelectAspectRatio = { viewModel.setCreateProjectAspectRatio(it) },
                                     onApplyCustomAspectRatio = { w, h -> viewModel.setCreateProjectCustomAspectRatio(w, h) },
                                     onUpdateCanvasBackground = { viewModel.updateCreateProjectBackground(it) },

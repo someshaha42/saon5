@@ -86,8 +86,9 @@ import com.example.features.editor.tools.PlayPauseToolButton
 import com.example.features.editor.tools.RedoToolButton
 import com.example.features.editor.tools.SplitClipToolButton
 import com.example.features.editor.tools.UndoToolButton
+import com.example.features.panels.ExportPanel
 import com.example.features.panels.OptionPanelSection
-import com.example.features.panels.ProjectSettingsExportPanel
+import com.example.features.panels.ProjectSettingsPanel
 import com.example.ui.components.navyAmbientBackdrop
 import com.example.ui.components.neumorphicSurface
 import com.example.ui.theme.LocalS5Palette
@@ -159,6 +160,7 @@ fun EditorScreen(
         state.activeOptionPanel == OptionPanelType.MASK &&
         !state.isFullscreenPreview &&
         state.activeOverlay == OverlayScreen.NONE &&
+        !state.showProjectSettingsSheet &&
         !state.showExportSheet
     val maskTargetLayer = visibleCanvasLayers.firstOrNull { it.id == state.selectedLayerId }
         ?: visibleCanvasLayers.firstOrNull()
@@ -181,6 +183,7 @@ fun EditorScreen(
         state.activeOptionPanel != OptionPanelType.MASK &&
         !state.isFullscreenPreview &&
         state.activeOverlay == OverlayScreen.NONE &&
+        !state.showProjectSettingsSheet &&
         !state.showExportSheet
 
     BackHandler {
@@ -188,13 +191,14 @@ fun EditorScreen(
             isPickerEyedropperActive -> pendingPickerEyedropperCallback = null
             state.activeOverlay != OverlayScreen.NONE -> viewModel.closeOverlay()
             state.showExportSheet -> when (state.exportState) {
-                is ExportState.Running -> viewModel.showExportSheet(false)
+                is ExportState.Running -> viewModel.cancelExport()
                 is ExportState.Success, is ExportState.Error -> {
                     viewModel.resetExportState()
                     viewModel.showExportSheet(false)
                 }
                 ExportState.Idle -> viewModel.showExportSheet(false)
             }
+            state.showProjectSettingsSheet -> viewModel.showProjectSettingsSheet(false)
             state.editorMode == EditorMode.OPTION_PANEL -> {
                 viewModel.closeOptionPanel(applyChanges = false)
             }
@@ -305,8 +309,6 @@ fun EditorScreen(
                     },
                     onToggleFullscreen = { viewModel.toggleFullscreenPreview() },
                     onOpenMedia = { viewModel.openOptionPanel(OptionPanelType.MEDIA) },
-                    isExporting = state.isExporting,
-                    activeExportFormat = state.activeExportFormat,
                     isPlaying = state.playback.isPlaying,
                     draftText = if (state.activeOptionPanel == OptionPanelType.TEXT) state.draftText else null,
                     draftMask = if (state.activeOptionPanel == OptionPanelType.MASK) state.draftMask else null,
@@ -649,7 +651,7 @@ fun EditorScreen(
             }
         }
 
-        // BAR 6 — FLOATING BOTTOM TOOLBAR (Horizontally paged: Export is first on Page 0)
+        // BAR 6 — FLOATING BOTTOM TOOLBAR
         if (!state.isFullscreenPreview && state.editorMode == EditorMode.NORMAL) {
             Column(
                 modifier = Modifier
@@ -684,13 +686,19 @@ fun EditorScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceEvenly
                 ) {
-                    val exportLabel = if (state.isExporting) {
-                        "${(state.exportProgress * 100f).toInt().coerceIn(0, 100)}%"
-                    } else {
-                        stringResource(R.string.tool_export)
-                    }
-                    BottomToolItem(AppIcons.Media.upload, exportLabel, "tool_export") {
+                    BottomToolItem(
+                        AppIcons.Media.upload,
+                        stringResource(R.string.tool_export),
+                        "tool_export"
+                    ) {
                         viewModel.showExportSheet(true)
+                    }
+                    BottomToolItem(
+                        AppIcons.Home.settings,
+                        stringResource(R.string.tool_project_settings),
+                        "tool_project_settings"
+                    ) {
+                        viewModel.showProjectSettingsSheet(true)
                     }
                     BottomToolItem(AppIcons.Media.photoLibrary, stringResource(R.string.tool_media), "tool_media") {
                         viewModel.openOptionPanel(OptionPanelType.MEDIA)
@@ -737,41 +745,51 @@ fun EditorScreen(
             OverlayScreen.NONE -> Unit
         }
 
-        // Full-screen Project Settings & Real Export Modal (animated slide-up, real 0%–100% progress screen)
+        // Full-screen Project Settings Modal (Aspect Ratio, Canvas Background & Home)
         AnimatedVisibility(
-            visible = state.showExportSheet,
+            visible = state.showProjectSettingsSheet,
             enter = slideInVertically(tween(260)) { it / 6 } + fadeIn(tween(220)),
             exit = slideOutVertically(tween(220)) { it / 6 } + fadeOut(tween(180)),
             modifier = Modifier
                 .fillMaxSize()
                 .zIndex(28f)
         ) {
-            ProjectSettingsExportPanel(
-                mode = ProjectPanelMode.EDITOR_EXPORT,
-                config = project.exportConfig,
+            ProjectSettingsPanel(
+                mode = ProjectPanelMode.PROJECT_SETTINGS,
                 aspectRatio = project.aspectRatio,
                 customWidth = project.customAspectWidth,
                 customHeight = project.customAspectHeight,
                 canvasBackground = project.canvasBackground,
-                projectDurationUs = project.endingPointUs,
-                exportState = if (state.activeExportProjectId == null || state.activeExportProjectId == project.id) {
-                    state.exportState
-                } else {
-                    ExportState.Idle
-                },
-                onUpdateConfig = { viewModel.updateProjectExportConfig(it) },
                 onSelectAspectRatio = { viewModel.setAspectRatio(it) },
                 onApplyCustomAspectRatio = { w, h -> viewModel.setCustomAspectRatio(w, h) },
                 onUpdateCanvasBackground = { viewModel.updateProjectCanvasBackground(it) },
-                onExportClick = {
-                    viewModel.runUnifiedExport(
-                        capturePreview = { canvasGestureBridge.capturePreviewBitmap?.invoke() },
-                        previewFrameSize = canvasGestureBridge.canvasFrameSize
-                    )
-                },
-                onCancelExport = { viewModel.cancelExport() },
-                onResetExportState = { viewModel.resetExportState() },
                 onExitToHome = { viewModel.goHome() },
+                onDismiss = { viewModel.showProjectSettingsSheet(false) }
+            )
+        }
+
+        // Full-screen MP4 (HEVC + AAC) Export Modal
+        AnimatedVisibility(
+            visible = state.showExportSheet,
+            enter = slideInVertically(tween(260)) { it / 6 } + fadeIn(tween(220)),
+            exit = slideOutVertically(tween(220)) { it / 6 } + fadeOut(tween(180)),
+            modifier = Modifier
+                .fillMaxSize()
+                .zIndex(29f)
+        ) {
+            ExportPanel(
+                config = state.exportConfig,
+                aspectRatio = project.aspectRatio.ratio.let {
+                    if (project.aspectRatio == com.example.core.model.AspectRatioPreset.CUSTOM) {
+                        project.resolvedAspectRatio()
+                    } else it
+                },
+                projectDurationUs = project.endingPointUs,
+                exportState = state.exportState,
+                onUpdateConfig = { viewModel.updateExportConfig(it) },
+                onStartExport = { viewModel.startExport() },
+                onCancelExport = { viewModel.cancelExport() },
+                onResetState = { viewModel.resetExportState() },
                 onDismiss = { viewModel.showExportSheet(false) }
             )
         }

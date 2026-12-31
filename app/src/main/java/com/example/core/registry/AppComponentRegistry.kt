@@ -24,7 +24,7 @@ enum class ComponentCategory {
     PANEL,
     GRAPH_AND_AUDIO,
     CORE_ENGINE,
-    STORAGE_AND_EXPORT
+    STORAGE
 }
 
 /**
@@ -58,7 +58,7 @@ object AppComponentRegistry {
             category = ComponentCategory.PLATFORM_CONFIG,
             sourcePath = "app/src/main/java/com/example/core/platform/AndroidPlatformCompat.kt",
             purpose = "Isolates ALL Build.VERSION.SDK_INT checks (hardware bitmaps, MediaStore scoped storage/trash, MediaCodec flags, scaled frames, AGSL shaders).",
-            linkedTo = listOf("export_pipeline", "source_media_resolver", "emboss_engine", "depth_engine", "eraser_renderer")
+            linkedTo = listOf("source_media_resolver", "emboss_engine", "depth_engine", "eraser_renderer")
         ),
 
         // --- Icon System ---
@@ -86,8 +86,8 @@ object AppComponentRegistry {
             name = "Home / Projects Screen",
             category = ComponentCategory.APP_SCREEN,
             sourcePath = "app/src/main/java/com/example/features/home/HomeScreen.kt",
-            purpose = "Project list, creation, sorting, renaming, multi-select delete, and active export status.",
-            linkedTo = listOf("features/home/tools/*", "project_repository", "export_panel"),
+            purpose = "Project list, creation, sorting, renaming, and multi-select delete.",
+            linkedTo = listOf("features/home/tools/*", "project_repository", "project_settings_panel"),
             iconGroup = "AppIcons.Home"
         ),
         ComponentDescriptor(
@@ -104,8 +104,8 @@ object AppComponentRegistry {
             name = "Editor State & Actions ViewModel",
             category = ComponentCategory.APP_SCREEN,
             sourcePath = "app/src/main/java/com/example/features/editor/EditorViewModel.kt",
-            purpose = "Single reactive state holder for projects, layers, undo/redo, keyframes, curves, speed, audio FX, and export.",
-            linkedTo = listOf("project_repository", "source_media_resolver", "export_manager", "keyframe_services")
+            purpose = "Single reactive state holder for projects, layers, undo/redo, keyframes, curves, speed, and audio FX.",
+            linkedTo = listOf("project_repository", "source_media_resolver", "keyframe_services")
         ),
         ComponentDescriptor(
             id = "settings_screen",
@@ -161,17 +161,17 @@ object AppComponentRegistry {
             category = ComponentCategory.PANEL,
             sourcePath = "app/src/main/java/com/example/features/panels/OptionPanelContent.kt",
             purpose = "Routes active editing mode to its isolated panel tool under features/panels/tools/.",
-            linkedTo = listOf("features/panels/tools/*", "export_panel"),
+            linkedTo = listOf("features/panels/tools/*", "project_settings_panel"),
             iconGroup = "AppIcons"
         ),
         ComponentDescriptor(
-            id = "export_panel",
-            name = "Project Settings & Export Panel",
+            id = "project_settings_panel",
+            name = "Project Settings Panel",
             category = ComponentCategory.PANEL,
-            sourcePath = "app/src/main/java/com/example/features/panels/ProjectSettingsExportPanel.kt",
-            purpose = "Create-project configuration, aspect ratio/resolution settings, and export progress/result UI.",
-            linkedTo = listOf("export_manager"),
-            iconGroup = "AppIcons.Media"
+            sourcePath = "app/src/main/java/com/example/features/panels/ProjectSettingsPanel.kt",
+            purpose = "Create-project configuration, aspect ratio, and canvas background settings UI.",
+            linkedTo = listOf("editor_viewmodel"),
+            iconGroup = "AppIcons.Common"
         ),
 
         // --- Audio FX ---
@@ -203,11 +203,11 @@ object AppComponentRegistry {
             linkedTo = listOf("main_activity", "ui/components/*")
         ),
 
-        // --- Storage & Export ---
+        // --- Storage ---
         ComponentDescriptor(
             id = "project_repository",
             name = "Project Repository",
-            category = ComponentCategory.STORAGE_AND_EXPORT,
+            category = ComponentCategory.STORAGE,
             sourcePath = "app/src/main/java/com/example/core/storage/ProjectRepository.kt",
             purpose = "Local persistence for editor projects and user preferences.",
             linkedTo = listOf("core/model/EditorModels.kt", "editor_viewmodel")
@@ -215,26 +215,27 @@ object AppComponentRegistry {
         ComponentDescriptor(
             id = "source_media_resolver",
             name = "Source Media Resolver",
-            category = ComponentCategory.STORAGE_AND_EXPORT,
+            category = ComponentCategory.STORAGE,
             sourcePath = "app/src/main/java/com/example/core/storage/SourceMediaResolver.kt",
             purpose = "Resolves content URIs, files, and trashed/hidden MediaStore media using AndroidPlatformCompat.",
-            linkedTo = listOf("android_compat", "editor_viewmodel")
+            linkedTo = listOf("android_compat", "editor_viewmodel", "export_engine")
         ),
         ComponentDescriptor(
-            id = "export_pipeline",
-            name = "Media3 & System Export Pipeline",
-            category = ComponentCategory.STORAGE_AND_EXPORT,
+            id = "export_engine",
+            name = "MP4 Export Engine (HEVC + AAC)",
+            category = ComponentCategory.CORE_ENGINE,
             sourcePath = "app/src/main/java/com/example/core/export/",
-            purpose = "Pure Jetpack Media3 Transformer + standard Android MediaCodec/MediaMetadataRetriever/MediaMuxer/MediaStore (custom GL/SoC/CPU engines removed).",
-            linkedTo = listOf("android_compat", "export_panel", "editor_viewmodel")
+            purpose = "Dual-track MP4 muxer with MediaTek c2.mtk.hevc.encoder (HEVC Main / High Tier L5, COLOR_FormatSurface) and c2.android.aac.encoder (AAC 48kHz Stereo 192kbps).",
+            linkedTo = listOf("android_compat", "source_media_resolver", "export_panel", "editor_viewmodel")
         ),
         ComponentDescriptor(
-            id = "export_manager",
-            name = "App Export Manager",
-            category = ComponentCategory.STORAGE_AND_EXPORT,
-            sourcePath = "app/src/main/java/com/example/core/export/AppExportManager.kt",
-            purpose = "Coordinates background export jobs, progress updates, cancellation, and gallery outputs.",
-            linkedTo = listOf("export_pipeline", "editor_viewmodel")
+            id = "export_panel",
+            name = "Export MP4 Panel",
+            category = ComponentCategory.PANEL,
+            sourcePath = "app/src/main/java/com/example/features/panels/ExportPanel.kt",
+            purpose = "Locked MP4 HEVC + AAC specification cards, 720p/1080p, 30/60 FPS, 7.5–25 Mbps controls, progress ring, and Gallery save/share actions.",
+            linkedTo = listOf("export_engine", "editor_viewmodel"),
+            iconGroup = "AppIcons.Media"
         )
     )
 
