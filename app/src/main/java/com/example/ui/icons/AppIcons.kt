@@ -25,8 +25,11 @@ import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.Colorize
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Flare
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -46,6 +49,7 @@ import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.OpenWith
@@ -67,6 +71,7 @@ import androidx.compose.material.icons.rounded.Straighten
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Upload
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.VideoFile
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.Vignette
@@ -177,5 +182,13 @@ object AppIcons {
         val volumeOff: ImageVector = Icons.AutoMirrored.Rounded.VolumeOff
         val equalizer: ImageVector = Icons.Rounded.GraphicEq
         val speed: ImageVector = Icons.Rounded.Speed
+    }
+
+    object Caption {
+        val closedCaption: ImageVector = Icons.Rounded.ClosedCaption
+        val download: ImageVector = Icons.Rounded.Download
+        val copy: ImageVector = Icons.Rounded.ContentCopy
+        val verified: ImageVector = Icons.Rounded.VerifiedUser
+        val modelChip: ImageVector = Icons.Rounded.Memory
     }
 }

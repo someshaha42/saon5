@@ -12,6 +12,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -670,7 +672,8 @@ fun EditorScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(60.dp)
-                        .padding(horizontal = 4.dp)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 6.dp)
                         .pointerInput(state.playback.isPlaying) {
                             if (!state.playback.isPlaying) return@pointerInput
                             awaitEachGesture {
@@ -684,7 +687,7 @@ fun EditorScreen(
                         }
                         .testTag("bottom_toolbar_pager"),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceEvenly
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     BottomToolItem(
                         AppIcons.Media.upload,
@@ -711,6 +714,9 @@ fun EditorScreen(
                     }
                     BottomToolItem(AppIcons.Editor.layers, stringResource(R.string.tool_shadow), "tool_shadow") {
                         viewModel.openOptionPanel(OptionPanelType.SHADOW)
+                    }
+                    BottomToolItem(AppIcons.Caption.closedCaption, stringResource(R.string.tool_caption), "tool_caption") {
+                        viewModel.openCaption()
                     }
                 }
             }

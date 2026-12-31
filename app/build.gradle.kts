@@ -7,6 +7,7 @@ plugins {
 android {
     namespace = "com.example"
     compileSdk = libs.versions.compileSdk.get().toInt()
+    ndkVersion = "28.2.13676358"
 
     defaultConfig {
         applicationId = "com.aistudio.s5editor.kqmxzv"
@@ -19,6 +20,19 @@ android {
 
         ndk {
             abiFilters += listOf("arm64-v8a")
+        }
+
+        externalNativeBuild {
+            cmake {
+                arguments += listOf("-DANDROID_STL=c++_static")
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
         }
     }
 

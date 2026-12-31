@@ -34,6 +34,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.core.model.EditorProject
+import com.example.features.caption.PrimaryBottomTabBar
+import com.example.features.caption.PrimaryTab
 import com.example.features.editor.S5UiState
 import com.example.features.editor.SortOrder
 import com.example.features.home.tools.CreateNewProjectCard
@@ -67,7 +69,8 @@ fun HomeScreen(
     onChangeSort: (SortOrder) -> Unit,
     onToggleSelectMode: () -> Unit,
     onToggleSelectProject: (String) -> Unit,
-    onDeleteSelected: () -> Unit
+    onDeleteSelected: () -> Unit,
+    onOpenCaption: () -> Unit = {}
 ) {
     val palette = LocalS5Palette.current
     var renamingProject by remember { mutableStateOf<EditorProject?>(null) }
@@ -161,6 +164,12 @@ fun HomeScreen(
                     )
                 }
             }
+
+            PrimaryBottomTabBar(
+                activeTab = PrimaryTab.HOME,
+                onSelectHome = {},
+                onSelectCaption = onOpenCaption
+            )
         }
     }
 

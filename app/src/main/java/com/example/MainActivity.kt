@@ -26,6 +26,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.core.model.ProjectPanelMode
+import com.example.features.caption.CaptionScreen
+import com.example.features.caption.CaptionViewModel
 import com.example.features.editor.AppRoute
 import com.example.features.editor.EditorScreen
 import com.example.features.editor.EditorViewModel
@@ -43,7 +45,10 @@ class MainActivity : ComponentActivity() {
         )
         setContent {
             val viewModel: EditorViewModel = viewModel()
+            val captionViewModel: CaptionViewModel = viewModel()
             val state by viewModel.uiState.collectAsStateWithLifecycle()
+            val captionState by captionViewModel.uiState.collectAsStateWithLifecycle()
+            val captionFromEditor by viewModel.captionFromEditor.collectAsStateWithLifecycle()
             val lifecycleOwner = LocalLifecycleOwner.current
             DisposableEffect(lifecycleOwner, viewModel) {
                 val observer = LifecycleEventObserver { _, event ->
@@ -91,7 +96,8 @@ class MainActivity : ComponentActivity() {
                                 onChangeSort = { viewModel.setSortOrder(it) },
                                 onToggleSelectMode = { viewModel.toggleHomeSelectionMode() },
                                 onToggleSelectProject = { viewModel.toggleHomeProjectSelection(it) },
-                                onDeleteSelected = { viewModel.deleteSelectedHomeProjects() }
+                                onDeleteSelected = { viewModel.deleteSelectedHomeProjects() },
+                                onOpenCaption = { viewModel.openCaption() }
                             )
                             AnimatedVisibility(
                                 visible = state.showCreateProjectSheet,
@@ -123,6 +129,25 @@ class MainActivity : ComponentActivity() {
                         onResetSettings = { viewModel.resetSettings() },
                         onBack = { viewModel.closeSettings() }
                     )
+                    AppRoute.CAPTION -> {
+                        BackHandler {
+                            viewModel.closeCaption()
+                        }
+                        CaptionScreen(
+                            state = captionState,
+                            showBottomTabBar = !captionFromEditor,
+                            onSelectHomeTab = { viewModel.goHome() },
+                            onBack = { viewModel.closeCaption() },
+                            onImportModelUri = { captionViewModel.importOrReplaceModel(it) },
+                            onCancelModelImport = { captionViewModel.cancelModelImport() },
+                            onSelectAudioUri = { captionViewModel.selectAudio(it) },
+                            onStartCaptioning = { captionViewModel.startCaptioning() },
+                            onCancelCaptioning = { captionViewModel.cancelCaptioning() },
+                            onSaveSrtUri = { captionViewModel.saveSrtToUri(it) },
+                            onCopySrt = { captionViewModel.copySrtToClipboard() },
+                            onDismissStatusMessage = { captionViewModel.clearStatusMessage() }
+                        )
+                    }
                 }
             }
         }

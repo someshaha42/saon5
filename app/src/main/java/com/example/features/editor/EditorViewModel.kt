@@ -97,7 +97,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
 
-enum class AppRoute { HOME, EDITOR, SETTINGS }
+enum class AppRoute { HOME, EDITOR, SETTINGS, CAPTION }
 enum class SortOrder(val label: String) {
     DATE_MODIFIED("Date Modified"),
     NAME_AZ("Name (A-Z)"),
@@ -380,12 +380,36 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private var captionReturnRoute: AppRoute = AppRoute.HOME
+    private val _captionFromEditor = MutableStateFlow(false)
+    val captionFromEditor: StateFlow<Boolean> = _captionFromEditor.asStateFlow()
+
     fun openSettings() {
         _uiState.update { it.copy(route = AppRoute.SETTINGS) }
     }
 
     fun closeSettings() {
         val target = if (_uiState.value.activeProjectId != null) AppRoute.EDITOR else AppRoute.HOME
+        _uiState.update { it.copy(route = target) }
+    }
+
+    fun openCaption() {
+        stopPlayback()
+        val current = _uiState.value.route
+        if (current != AppRoute.CAPTION) {
+            val fromEditor = current == AppRoute.EDITOR && _uiState.value.activeProjectId != null
+            captionReturnRoute = if (fromEditor) AppRoute.EDITOR else AppRoute.HOME
+            _captionFromEditor.value = fromEditor
+        }
+        _uiState.update { it.copy(route = AppRoute.CAPTION) }
+    }
+
+    fun closeCaption() {
+        val target = if (captionReturnRoute == AppRoute.EDITOR && _uiState.value.activeProjectId != null) {
+            AppRoute.EDITOR
+        } else {
+            AppRoute.HOME
+        }
         _uiState.update { it.copy(route = target) }
     }
 
