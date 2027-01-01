@@ -5,6 +5,7 @@ import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
+import android.app.ActivityManager
 import android.content.Context
 import android.net.Uri
 import kotlinx.coroutines.sync.Mutex
@@ -24,9 +25,14 @@ import kotlin.math.min
  * - Hindi (`whisper-hindi-small-ONNX`, `vocab=51865`)
  * - Bengali (`BanglaASR`, `vocab=51865`)
  *
- * Dynamically adapts to both non-KV-cache decoders (`input_ids`, `encoder_hidden_states`)
- * and merged/KV-cache decoders (`use_cache_branch`, `past_key_values.*` -> `present.*`).
- * Keeps at most one language session pair loaded at a time to stay well within Android RAM limits.
+ * Tuned for responsive Android CPU execution:
+ * - Uses `allow_spinning = 0` + `SEQUENTIAL` execution to prevent big.LITTLE OpenMP stalls.
+ * - Uses `ALL_OPT` -> `BASIC_OPT` fallback and adaptive CPU Arena / memory pattern optimization.
+ * - Defaults to `no_timestamps` mode matching the official `generation_config.json` of
+ *   `BanglaASR` (`return_timestamps: false`) and `whisper-small.en` (`forced_decoder_ids: [[1, 50362]]`).
+ * - Uses shorter audio windows (`12s` EN/HI, `10s` BN) for non-KV-cache decoders to cut O(T^2)
+ *   decoder runtime dramatically and produce crisp subtitle timestamps automatically.
+ * - Supports live per-token progress reporting and instant `RunOptions.setTerminate(true)` cancel.
  */
 class WhisperOnnxEngine(private val context: Context) {
 
@@ -38,6 +44,9 @@ class WhisperOnnxEngine(private val context: Context) {
 
     private val mutex = Mutex()
     private val cancelFlag = AtomicBoolean(false)
+
+    @Volatile
+    private var activeRunOptions: OrtSession.RunOptions? = null
 
     private var loadedLanguage: CaptionLanguage? = null
     private var loadedEncPath: String? = null
@@ -51,6 +60,7 @@ class WhisperOnnxEngine(private val context: Context) {
 
     fun requestCancel() {
         cancelFlag.set(true)
+        runCatching { activeRunOptions?.setTerminate(true) }
     }
 
     fun releaseModel() {
@@ -75,6 +85,8 @@ class WhisperOnnxEngine(private val context: Context) {
         onProgress: (Int, String) -> Unit
     ): EngineOutcome = mutex.withLock {
         cancelFlag.set(false)
+        val runOptions = OrtSession.RunOptions()
+        activeRunOptions = runOptions
         try {
             if (!encoderFile.isFile || !decoderFile.isFile) {
                 return@withLock EngineOutcome.Error(
@@ -88,22 +100,23 @@ class WhisperOnnxEngine(private val context: Context) {
                 uri = mediaUri,
                 isCancelled = { cancelFlag.get() },
                 onProgress = { pct ->
-                    onProgress(2 + (pct * 0.14f).toInt(), "Decoding audio ($pct%)…")
+                    onProgress(2 + (pct * 0.12f).toInt(), "Decoding audio ($pct%)…")
                 }
             )
             if (cancelFlag.get()) return@withLock EngineOutcome.Cancelled()
 
-            onProgress(18, "Loading ${language.displayName} tokenizer…")
+            onProgress(15, "Loading ${language.displayName} tokenizer…")
             val tokenizer = WhisperOnnxTokenizer.loadForLanguage(context, language)
 
-            onProgress(22, "Loading ${language.displayName} ONNX model…")
             val env = OrtEnvironment.getEnvironment()
-            val (encSession, decSession) = ensureSessionsLoaded(env, language, encoderFile, decoderFile)
+            val (encSession, decSession) = ensureSessionsLoaded(
+                env = env,
+                language = language,
+                encoderFile = encoderFile,
+                decoderFile = decoderFile,
+                onProgress = onProgress
+            )
             if (cancelFlag.get()) return@withLock EngineOutcome.Cancelled()
-
-            val totalSamples = decoded.samples.size
-            val chunkSamples = WhisperLogMelExtractor.CHUNK_SAMPLES
-            val totalChunks = ((totalSamples + chunkSamples - 1) / chunkSamples).coerceAtLeast(1)
 
             val encInputName = encSession.inputNames.firstOrNull { it.contains("input_features", true) }
                 ?: encSession.inputNames.first()
@@ -125,6 +138,16 @@ class WhisperOnnxEngine(private val context: Context) {
 
             val inputIdsIsInt32 = (decSession.inputInfo[decIdsName]?.info as? TensorInfo)?.type == OnnxJavaType.INT32
 
+            // Shorter windows dramatically speed up non-KV-cache O(T^2) decoders and give natural cue timing.
+            val chunkSamplesLimit = when {
+                useKvCache -> WhisperLogMelExtractor.CHUNK_SAMPLES // 30s
+                language == CaptionLanguage.BENGALI -> 10 * WhisperLogMelExtractor.SAMPLE_RATE // 10s
+                else -> 12 * WhisperLogMelExtractor.SAMPLE_RATE // 12s
+            }
+
+            val totalSamples = decoded.samples.size
+            val totalChunks = ((totalSamples + chunkSamplesLimit - 1) / chunkSamplesLimit).coerceAtLeast(1)
+
             val rawSegments = mutableListOf<CaptionSegment>()
             var seekSample = 0
             var chunkIndex = 0
@@ -133,16 +156,29 @@ class WhisperOnnxEngine(private val context: Context) {
                 if (cancelFlag.get()) return@withLock EngineOutcome.Cancelled()
                 chunkIndex++
                 val chunkStartMs = (seekSample.toLong() * 1000L) / WhisperLogMelExtractor.SAMPLE_RATE.toLong()
-                val remainingSamples = (totalSamples - seekSample).coerceAtMost(chunkSamples)
+                val remainingSamples = (totalSamples - seekSample).coerceAtMost(chunkSamplesLimit)
+                val chunkDurationSec = remainingSamples.toFloat() / WhisperLogMelExtractor.SAMPLE_RATE.toFloat()
                 val chunkDurationMs = (remainingSamples.toLong() * 1000L) / WhisperLogMelExtractor.SAMPLE_RATE.toLong()
-                val basePct = 26 + (((seekSample.toDouble() / totalSamples.toDouble()) * 66.0).toInt())
+
+                val chunkSpanStart = 26f + ((chunkIndex - 1).toFloat() / totalChunks.toFloat()) * 68f
+                val chunkSpanWidth = 68f / totalChunks.toFloat()
+                val maxNewTokens = computeMaxNewTokens(language, chunkDurationSec, useKvCache)
 
                 onProgress(
-                    basePct.coerceIn(26, 92),
-                    "Transcribing ${language.displayName} (part $chunkIndex/~$totalChunks)…"
+                    chunkSpanStart.toInt().coerceIn(26, 93),
+                    "Preparing audio features ($chunkIndex/$totalChunks)…"
                 )
 
-                val melFeatures = WhisperLogMelExtractor.extractChunk(decoded.samples, seekSample)
+                val melFeatures = WhisperLogMelExtractor.extractChunk(
+                    samples = decoded.samples,
+                    startSample = seekSample,
+                    chunkSamplesLimit = chunkSamplesLimit,
+                    isCancelled = { cancelFlag.get() },
+                    onProgress = { melFrac ->
+                        val p = (chunkSpanStart + melFrac * chunkSpanWidth * 0.10f).toInt().coerceIn(26, 93)
+                        onProgress(p, "Preparing audio features ($chunkIndex/$totalChunks) • ${(melFrac * 100).toInt()}%")
+                    }
+                )
                 if (cancelFlag.get()) return@withLock EngineOutcome.Cancelled()
 
                 val melShape = longArrayOf(
@@ -153,16 +189,23 @@ class WhisperOnnxEngine(private val context: Context) {
 
                 var encoderHiddenTensor: OnnxTensor? = null
                 try {
+                    val encPct = (chunkSpanStart + chunkSpanWidth * 0.14f).toInt().coerceIn(26, 93)
+                    onProgress(encPct, "Analyzing ${language.displayName} speech ($chunkIndex/$totalChunks)…")
+
                     val hiddenData = OnnxTensor.createTensor(env, FloatBuffer.wrap(melFeatures), melShape).use { melTensor ->
-                        encSession.run(mapOf(encInputName to melTensor), setOf(encOutputName)).use { encResult ->
+                        encSession.run(mapOf(encInputName to melTensor), setOf(encOutputName), runOptions).use { encResult ->
                             val outTensor = encResult.get(encOutputName).get() as OnnxTensor
                             val info = outTensor.info as TensorInfo
+                            if (info.type != OnnxJavaType.FLOAT) {
+                                throw IllegalStateException("Unsupported encoder output tensor type: ${info.type}")
+                            }
                             val fb = outTensor.floatBuffer
                             val copy = FloatArray(fb.remaining())
                             fb.get(copy)
                             info.shape.copyOf() to copy
                         }
                     }
+                    if (cancelFlag.get()) return@withLock EngineOutcome.Cancelled()
 
                     encoderHiddenTensor = OnnxTensor.createTensor(
                         env,
@@ -170,10 +213,27 @@ class WhisperOnnxEngine(private val context: Context) {
                         hiddenData.first
                     )
 
+                    val decodeStartPct = chunkSpanStart + chunkSpanWidth * 0.25f
+                    val decodeSpanPct = chunkSpanWidth * 0.72f
+                    val onTokenStep: (Int, Int) -> Unit = { step, maxSteps ->
+                        val frac = (step.toFloat() / maxSteps.toFloat()).coerceIn(0f, 1f)
+                        val p = (decodeStartPct + frac * decodeSpanPct).toInt().coerceIn(28, 94)
+                        onProgress(
+                            p,
+                            "Transcribing ${language.displayName} • $step/$maxSteps tokens ($chunkIndex/$totalChunks)"
+                        )
+                    }
+
+                    onProgress(
+                        decodeStartPct.toInt().coerceIn(28, 94),
+                        "Decoding ${language.displayName} text ($chunkIndex/$totalChunks)…"
+                    )
+
                     val emittedTokens = if (useKvCache) {
                         decodeWithKvCache(
                             env = env,
                             decSession = decSession,
+                            runOptions = runOptions,
                             tokenizer = tokenizer,
                             decIdsName = decIdsName,
                             decEncHiddenName = decEncHiddenName,
@@ -184,12 +244,15 @@ class WhisperOnnxEngine(private val context: Context) {
                             logitsName = decLogitsName,
                             encoderHiddenTensor = encoderHiddenTensor,
                             encoderSeqLen = hiddenData.first.getOrNull(1)?.toInt() ?: 1500,
-                            inputIdsIsInt32 = inputIdsIsInt32
+                            inputIdsIsInt32 = inputIdsIsInt32,
+                            maxNewTokens = maxNewTokens,
+                            onTokenStep = onTokenStep
                         )
                     } else {
                         decodeWithoutKvCache(
                             env = env,
                             decSession = decSession,
+                            runOptions = runOptions,
                             tokenizer = tokenizer,
                             decIdsName = decIdsName,
                             decEncHiddenName = decEncHiddenName,
@@ -197,7 +260,9 @@ class WhisperOnnxEngine(private val context: Context) {
                             logitsName = decLogitsName,
                             encoderHiddenTensor = encoderHiddenTensor,
                             encoderSeqLen = hiddenData.first.getOrNull(1)?.toInt() ?: 1500,
-                            inputIdsIsInt32 = inputIdsIsInt32
+                            inputIdsIsInt32 = inputIdsIsInt32,
+                            maxNewTokens = maxNewTokens,
+                            onTokenStep = onTokenStep
                         )
                     }
 
@@ -213,14 +278,14 @@ class WhisperOnnxEngine(private val context: Context) {
                     rawSegments.addAll(parsed.segments)
 
                     val advanceSamples = if (parsed.seekAdvanceSamples != null &&
-                        seekSample + chunkSamples < totalSamples
+                        seekSample + chunkSamplesLimit < totalSamples
                     ) {
                         parsed.seekAdvanceSamples.coerceIn(
-                            WhisperLogMelExtractor.SAMPLE_RATE, // min 1s forward progress
-                            chunkSamples
+                            WhisperLogMelExtractor.SAMPLE_RATE,
+                            chunkSamplesLimit
                         )
                     } else {
-                        chunkSamples
+                        chunkSamplesLimit
                     }
                     seekSample += advanceSamples
                 } finally {
@@ -228,7 +293,7 @@ class WhisperOnnxEngine(private val context: Context) {
                 }
             }
 
-            onProgress(95, "Formatting captions & timestamps…")
+            onProgress(96, "Formatting captions & timestamps…")
             val processed = CaptionTextProcessor.processRawSegments(rawSegments)
             val srt = SrtFormatter.formatSrt(processed)
             onProgress(100, "Done")
@@ -248,19 +313,49 @@ class WhisperOnnxEngine(private val context: Context) {
             )
         } catch (_: AudioPcmDecoder.CancelledException) {
             EngineOutcome.Cancelled()
-        } catch (t: Throwable) {
+        } catch (_: OutOfMemoryError) {
+            releaseModel()
+            System.gc()
             EngineOutcome.Error(
-                t.message?.takeIf { it.isNotBlank() }
-                    ?: "ONNX Whisper transcription failed."
+                "Not enough RAM to run ${language.displayName} model on this device. Try closing other apps or use a smaller quantized model."
             )
+        } catch (t: Throwable) {
+            if (cancelFlag.get()) {
+                EngineOutcome.Cancelled()
+            } else {
+                EngineOutcome.Error(
+                    t.message?.takeIf { it.isNotBlank() }
+                        ?: "ONNX Whisper transcription failed."
+                )
+            }
+        } finally {
+            activeRunOptions = null
+            runCatching { runOptions.close() }
         }
+    }
+
+    private fun computeMaxNewTokens(
+        language: CaptionLanguage,
+        chunkDurationSec: Float,
+        useKvCache: Boolean
+    ): Int {
+        val sec = chunkDurationSec.coerceAtLeast(1.0f)
+        // Account for UTF-8 byte-level BPE expansion on Devanagari (Hindi) and Bengali scripts.
+        val tokensPerSec = when (language) {
+            CaptionLanguage.ENGLISH -> 4.5f
+            CaptionLanguage.HINDI -> 10.0f
+            CaptionLanguage.BENGALI -> 15.0f
+        }
+        val cap = if (useKvCache) MAX_NEW_TOKENS_KV else MAX_NEW_TOKENS_NO_KV
+        return (sec * tokensPerSec + 12f).toInt().coerceIn(24, cap)
     }
 
     private fun ensureSessionsLoaded(
         env: OrtEnvironment,
         language: CaptionLanguage,
         encoderFile: File,
-        decoderFile: File
+        decoderFile: File,
+        onProgress: (Int, String) -> Unit
     ): Pair<OrtSession, OrtSession> {
         val encMod = encoderFile.lastModified()
         val decMod = decoderFile.lastModified()
@@ -279,41 +374,93 @@ class WhisperOnnxEngine(private val context: Context) {
         // Release previous language sessions first to keep peak RAM safe (esp. BanglaASR fp32).
         releaseModel()
 
-        val opts = createSessionOptions()
-        try {
-            val enc = env.createSession(encoderFile.absolutePath, opts)
-            val dec = try {
-                env.createSession(decoderFile.absolutePath, opts)
-            } catch (t: Throwable) {
-                runCatching { enc.close() }
-                throw t
-            }
-            encoderSession = enc
-            decoderSession = dec
-            loadedLanguage = language
-            loadedEncPath = encoderFile.absolutePath
-            loadedDecPath = decoderFile.absolutePath
-            loadedEncModified = encMod
-            loadedDecModified = decMod
-            return enc to dec
-        } finally {
-            runCatching { opts.close() }
+        val totalModelBytes = encoderFile.length() + decoderFile.length()
+        val useArena = shouldUseCpuArena(totalModelBytes)
+
+        onProgress(17, "Loading ${language.displayName} Encoder…")
+        val enc = createSessionWithFallback(env, encoderFile.absolutePath, useArena)
+        if (cancelFlag.get()) {
+            runCatching { enc.close() }
+            throw AudioPcmDecoder.CancelledException()
         }
+
+        onProgress(21, "Loading ${language.displayName} Decoder (${WhisperOnnxModelManager.formatSizeMb(decoderFile.length())})…")
+        val dec = try {
+            createSessionWithFallback(env, decoderFile.absolutePath, useArena)
+        } catch (t: Throwable) {
+            runCatching { enc.close() }
+            throw t
+        }
+
+        encoderSession = enc
+        decoderSession = dec
+        loadedLanguage = language
+        loadedEncPath = encoderFile.absolutePath
+        loadedDecPath = decoderFile.absolutePath
+        loadedEncModified = encMod
+        loadedDecModified = decMod
+        return enc to dec
     }
 
-    private fun createSessionOptions(): OrtSession.SessionOptions {
-        val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+    private fun shouldUseCpuArena(totalModelBytes: Long): Boolean {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val info = ActivityManager.MemoryInfo()
+        am?.getMemoryInfo(info)
+        val availMb = info.availMem / (1024L * 1024L)
+        // Enable fast CPU Arena for quantized models or devices with generous free RAM.
+        return totalModelBytes < 500L * 1024L * 1024L || availMb >= 2200L
+    }
+
+    private fun createSessionWithFallback(
+        env: OrtEnvironment,
+        modelPath: String,
+        useArena: Boolean
+    ): OrtSession {
+        val levels = listOf(
+            OrtSession.SessionOptions.OptLevel.ALL_OPT,
+            OrtSession.SessionOptions.OptLevel.BASIC_OPT
+        )
+        var lastError: Throwable? = null
+        for (level in levels) {
+            val opts = createSessionOptions(useArena = useArena, optLevel = level)
+            try {
+                return env.createSession(modelPath, opts)
+            } catch (t: Throwable) {
+                lastError = t
+            } finally {
+                runCatching { opts.close() }
+            }
+        }
+        throw lastError ?: IllegalStateException("Failed to create ONNX Runtime session.")
+    }
+
+    private fun createSessionOptions(
+        useArena: Boolean,
+        optLevel: OrtSession.SessionOptions.OptLevel
+    ): OrtSession.SessionOptions {
+        val cores = Runtime.getRuntime().availableProcessors()
+        val threads = when {
+            cores >= 8 -> 4
+            cores >= 4 -> 3
+            else -> 2
+        }
         return OrtSession.SessionOptions().apply {
-            setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
+            setOptimizationLevel(optLevel)
+            setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
             setIntraOpNumThreads(threads)
-            setMemoryPatternOptimization(false)
-            setCPUArenaAllocator(false)
+            setInterOpNumThreads(1)
+            setMemoryPatternOptimization(useArena)
+            setCPUArenaAllocator(useArena)
+            // Crucial on Android big.LITTLE CPUs: prevents OpenMP spin-wait stalls/freezes.
+            runCatching { addConfigEntry("session.intra_op.allow_spinning", "0") }
+            runCatching { addConfigEntry("session.inter_op.allow_spinning", "0") }
         }
     }
 
     private fun decodeWithoutKvCache(
         env: OrtEnvironment,
         decSession: OrtSession,
+        runOptions: OrtSession.RunOptions,
         tokenizer: WhisperOnnxTokenizer,
         decIdsName: String,
         decEncHiddenName: String?,
@@ -321,20 +468,22 @@ class WhisperOnnxEngine(private val context: Context) {
         logitsName: String,
         encoderHiddenTensor: OnnxTensor,
         encoderSeqLen: Int,
-        inputIdsIsInt32: Boolean
+        inputIdsIsInt32: Boolean,
+        maxNewTokens: Int,
+        onTokenStep: (Int, Int) -> Unit
     ): List<Int> {
-        val prompt = tokenizer.buildPrompt(useTimestamps = true)
+        // Default to no_timestamps matching BanglaASR & whisper-small.en official generation_config.json.
+        val prompt = tokenizer.buildPrompt(useTimestamps = false)
         val seq = mutableListOf<Long>()
         prompt.forEach { seq.add(it) }
         val generated = mutableListOf<Int>()
-        var lastTimestampToken = -1
 
         val maskTensor = if (decEncAttnMaskName != null) {
             createOnesLongTensor(env, 1, encoderSeqLen)
         } else null
 
         try {
-            for (step in 0 until MAX_NEW_TOKENS) {
+            for (step in 0 until maxNewTokens) {
                 if (cancelFlag.get()) break
                 if (seq.size >= MAX_TARGET_POSITIONS) break
 
@@ -344,9 +493,14 @@ class WhisperOnnxEngine(private val context: Context) {
                     if (decEncHiddenName != null) inputs[decEncHiddenName] = encoderHiddenTensor
                     if (decEncAttnMaskName != null && maskTensor != null) inputs[decEncAttnMaskName] = maskTensor
 
-                    decSession.run(inputs, setOf(logitsName)).use { result ->
+                    decSession.run(inputs, setOf(logitsName), runOptions).use { result ->
                         val logitsTensor = result.get(logitsName).get() as OnnxTensor
-                        pickNextToken(logitsTensor, tokenizer, lastTimestampToken)
+                        pickNextToken(
+                            logitsTensor = logitsTensor,
+                            tokenizer = tokenizer,
+                            allowTimestamps = false,
+                            isFirstGenerated = generated.isEmpty()
+                        )
                     }
                 } finally {
                     idsTensor.close()
@@ -355,9 +509,7 @@ class WhisperOnnxEngine(private val context: Context) {
                 if (nextToken == tokenizer.eosTokenId) break
                 generated.add(nextToken)
                 seq.add(nextToken.toLong())
-                if (tokenizer.isTimestampToken(nextToken)) {
-                    lastTimestampToken = nextToken
-                }
+                onTokenStep(generated.size, maxNewTokens)
                 if (isRepetitionLoop(generated)) break
             }
         } finally {
@@ -369,6 +521,7 @@ class WhisperOnnxEngine(private val context: Context) {
     private fun decodeWithKvCache(
         env: OrtEnvironment,
         decSession: OrtSession,
+        runOptions: OrtSession.RunOptions,
         tokenizer: WhisperOnnxTokenizer,
         decIdsName: String,
         decEncHiddenName: String?,
@@ -379,16 +532,14 @@ class WhisperOnnxEngine(private val context: Context) {
         logitsName: String,
         encoderHiddenTensor: OnnxTensor,
         encoderSeqLen: Int,
-        inputIdsIsInt32: Boolean
+        inputIdsIsInt32: Boolean,
+        maxNewTokens: Int,
+        onTokenStep: (Int, Int) -> Unit
     ): List<Int> {
-        val prompt = tokenizer.buildPrompt(useTimestamps = true)
+        val prompt = tokenizer.buildPrompt(useTimestamps = false)
         val generated = mutableListOf<Int>()
-        var lastTimestampToken = -1
 
-        // Map each past_key_values.* tensor name to its corresponding present.* output name
         val pastToPresent = pastNames.zip(presentNames).toMap()
-
-        // Cache cloned FloatArrays of encoder cross-attention KV (constant across all steps)
         val cachedEncoderKv = hashMapOf<String, Pair<LongArray, FloatArray>>()
         var currentDecoderKv = hashMapOf<String, Pair<LongArray, FloatArray>>()
 
@@ -403,7 +554,6 @@ class WhisperOnnxEngine(private val context: Context) {
             OnnxTensor.createTensor(env, booleanArrayOf(true))
         } else null
 
-        // Default Whisper Small KV shape dims if dynamic
         val headDimInfo = pastNames.associateWith { name ->
             val info = decSession.inputInfo[name]?.info as? TensorInfo
             val shape = info?.shape
@@ -414,7 +564,7 @@ class WhisperOnnxEngine(private val context: Context) {
 
         try {
             var nextFeedIds = prompt
-            for (step in 0 until MAX_NEW_TOKENS) {
+            for (step in 0 until maxNewTokens) {
                 if (cancelFlag.get()) break
                 val isFirstStep = step == 0
 
@@ -474,9 +624,14 @@ class WhisperOnnxEngine(private val context: Context) {
                     }
 
                     val nextDecoderKv = hashMapOf<String, Pair<LongArray, FloatArray>>()
-                    decSession.run(inputs).use { result ->
+                    decSession.run(inputs, runOptions).use { result ->
                         val logitsTensor = result.get(logitsName).get() as OnnxTensor
-                        nextToken = pickNextToken(logitsTensor, tokenizer, lastTimestampToken)
+                        nextToken = pickNextToken(
+                            logitsTensor = logitsTensor,
+                            tokenizer = tokenizer,
+                            allowTimestamps = false,
+                            isFirstGenerated = generated.isEmpty()
+                        )
 
                         if (nextToken != tokenizer.eosTokenId) {
                             for (pastName in pastNames) {
@@ -508,9 +663,7 @@ class WhisperOnnxEngine(private val context: Context) {
 
                 if (nextToken == tokenizer.eosTokenId) break
                 generated.add(nextToken)
-                if (tokenizer.isTimestampToken(nextToken)) {
-                    lastTimestampToken = nextToken
-                }
+                onTokenStep(generated.size, maxNewTokens)
                 if (isRepetitionLoop(generated)) break
                 nextFeedIds = longArrayOf(nextToken.toLong())
             }
@@ -525,7 +678,8 @@ class WhisperOnnxEngine(private val context: Context) {
     private fun pickNextToken(
         logitsTensor: OnnxTensor,
         tokenizer: WhisperOnnxTokenizer,
-        lastTimestampToken: Int
+        allowTimestamps: Boolean,
+        isFirstGenerated: Boolean
     ): Int {
         val info = logitsTensor.info as TensorInfo
         val shape = info.shape
@@ -534,7 +688,6 @@ class WhisperOnnxEngine(private val context: Context) {
         val totalFloats = fb.remaining()
         if (totalFloats < vocabSize || vocabSize <= 0) return tokenizer.eosTokenId
 
-        // Read strictly the LAST sequence position slice `[seqLen - 1, 0..vocabSize)`
         val startOffset = totalFloats - vocabSize
         val textVocab = tokenizer.textVocabSize
         val tsBegin = tokenizer.timestampBeginTokenId
@@ -545,10 +698,13 @@ class WhisperOnnxEngine(private val context: Context) {
         var bestVal = Float.NEGATIVE_INFINITY
 
         for (id in 0 until vocabSize) {
+            // Suppress leading bare-space token (220) on first generated token per official generation_config.json.
+            if (isFirstGenerated && id == SPACE_TOKEN_ID) continue
+
             val isAllowed = when {
                 id < textVocab -> true
                 id == eos -> true
-                id in tsBegin..tsEnd -> id >= lastTimestampToken
+                allowTimestamps && id in tsBegin..tsEnd -> true
                 else -> false
             }
             if (!isAllowed) continue
@@ -576,95 +732,61 @@ class WhisperOnnxEngine(private val context: Context) {
     ): ChunkParseResult {
         if (tokens.isEmpty()) return ChunkParseResult(emptyList(), null)
 
-        val hasAnyTimestamp = tokens.any { tokenizer.isTimestampToken(it) }
-        if (!hasAnyTimestamp) {
-            val text = tokenizer.decodeTokenBytes(tokens)
-            if (text.isBlank()) return ChunkParseResult(emptyList(), null)
-            val endMs = (chunkStartMs + chunkDurationMs.coerceAtLeast(300L)).coerceAtMost(
-                totalDurationMs.coerceAtLeast(chunkStartMs + 300L)
-            )
-            return ChunkParseResult(
-                segments = listOf(
-                    CaptionSegment(
-                        startMs = chunkStartMs,
-                        endMs = endMs,
-                        text = text
-                    )
-                ),
-                seekAdvanceSamples = null
-            )
-        }
+        val text = tokenizer.decodeTokenBytes(tokens)
+        if (text.isBlank()) return ChunkParseResult(emptyList(), null)
 
-        val out = mutableListOf<CaptionSegment>()
-        var currentStartSec: Float? = null
-        val textBuf = mutableListOf<Int>()
-        var lastEndSec = 0f
-
-        for (tok in tokens) {
-            if (tokenizer.isTimestampToken(tok)) {
-                val tsSec = tokenizer.timestampSeconds(tok)
-                if (currentStartSec == null) {
-                    if (textBuf.isNotEmpty()) {
-                        val txt = tokenizer.decodeTokenBytes(textBuf)
-                        textBuf.clear()
-                        if (txt.isNotBlank()) {
-                            val sMs = chunkStartMs + (lastEndSec * 1000f).toLong()
-                            val eMs = (chunkStartMs + (tsSec * 1000f).toLong()).coerceAtLeast(sMs + 150L)
-                            out.add(CaptionSegment(startMs = sMs, endMs = eMs, text = txt))
-                            lastEndSec = tsSec
-                        }
-                    }
-                    currentStartSec = tsSec
-                } else {
-                    val txt = tokenizer.decodeTokenBytes(textBuf)
-                    textBuf.clear()
-                    if (txt.isNotBlank()) {
-                        val sMs = chunkStartMs + (currentStartSec * 1000f).toLong()
-                        val eMs = (chunkStartMs + (tsSec * 1000f).toLong()).coerceAtLeast(sMs + 150L)
-                        out.add(CaptionSegment(startMs = sMs, endMs = eMs, text = txt))
-                    }
-                    lastEndSec = tsSec
-                    currentStartSec = null
-                }
-            } else {
-                textBuf.add(tok)
-            }
-        }
-
-        if (textBuf.isNotEmpty()) {
-            val txt = tokenizer.decodeTokenBytes(textBuf)
-            if (txt.isNotBlank()) {
-                val sSec = currentStartSec ?: lastEndSec
-                val sMs = chunkStartMs + (sSec * 1000f).toLong()
-                val eMs = (chunkStartMs + chunkDurationMs.coerceAtLeast(300L)).coerceAtLeast(sMs + 150L)
-                out.add(CaptionSegment(startMs = sMs, endMs = eMs, text = txt))
-            }
-        }
-
-        // Only seek back to lastTimestamp if the chunk ended with a completed timestamp > 1s and < 28s
-        val advanceSamples = if (lastEndSec in 1.0f..28.0f && out.isNotEmpty()) {
-            (lastEndSec * WhisperLogMelExtractor.SAMPLE_RATE).toInt()
-        } else {
-            null
-        }
-        return ChunkParseResult(out, advanceSamples)
+        val endMs = (chunkStartMs + chunkDurationMs.coerceAtLeast(300L)).coerceAtMost(
+            totalDurationMs.coerceAtLeast(chunkStartMs + 300L)
+        )
+        return ChunkParseResult(
+            segments = listOf(
+                CaptionSegment(
+                    startMs = chunkStartMs,
+                    endMs = endMs,
+                    text = text
+                )
+            ),
+            seekAdvanceSamples = null
+        )
     }
 
     private fun isRepetitionLoop(tokens: List<Int>): Boolean {
         val n = tokens.size
-        // Same single token repeated 8 times in a row
-        if (n >= 8) {
+        // 1-gram repeated 6 times
+        if (n >= 6) {
             val last = tokens[n - 1]
-            var same = true
-            for (i in 2..8) {
-                if (tokens[n - i] != last) {
-                    same = false
+            if ((2..6).all { tokens[n - it] == last }) return true
+        }
+        // 2-gram repeated 4 times
+        if (n >= 8) {
+            var match = true
+            for (k in 0 until 2) {
+                val a = tokens[n - 8 + k]
+                val b = tokens[n - 6 + k]
+                val c = tokens[n - 4 + k]
+                val d = tokens[n - 2 + k]
+                if (a != b || b != c || c != d) {
+                    match = false
                     break
                 }
             }
-            if (same) return true
+            if (match) return true
         }
-        // Identical 4-gram repeated 3 times consecutively
+        // 3-gram repeated 3 times
+        if (n >= 9) {
+            var match = true
+            for (k in 0 until 3) {
+                val a = tokens[n - 9 + k]
+                val b = tokens[n - 6 + k]
+                val c = tokens[n - 3 + k]
+                if (a != b || b != c) {
+                    match = false
+                    break
+                }
+            }
+            if (match) return true
+        }
+        // 4-gram repeated 3 times
         if (n >= 12) {
             var match = true
             for (k in 0 until 4) {
@@ -705,7 +827,9 @@ class WhisperOnnxEngine(private val context: Context) {
     }
 
     companion object {
-        private const val MAX_NEW_TOKENS = 224
+        private const val MAX_NEW_TOKENS_KV = 224
+        private const val MAX_NEW_TOKENS_NO_KV = 160
         private const val MAX_TARGET_POSITIONS = 448
+        private const val SPACE_TOKEN_ID = 220
     }
 }

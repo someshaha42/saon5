@@ -130,11 +130,19 @@ object WhisperLogMelExtractor {
     }
 
     /**
-     * Computes `[80, 3000]` row-major normalized log-mel features for a slice of up to 30s
-     * starting at [startSample] in [samples]. Zero-pads on the right if shorter than 30s.
+     * Computes `[80, 3000]` row-major normalized log-mel features for a slice of up to
+     * [chunkSamplesLimit] samples (capped at 30s) starting at [startSample] in [samples].
+     * Zero-pads on the right to 30s to match Whisper Small encoder input exactly.
      */
-    fun extractChunk(samples: FloatArray, startSample: Int): FloatArray {
-        val validLen = (samples.size - startSample).coerceIn(0, CHUNK_SAMPLES)
+    fun extractChunk(
+        samples: FloatArray,
+        startSample: Int,
+        chunkSamplesLimit: Int = CHUNK_SAMPLES,
+        isCancelled: (() -> Boolean)? = null,
+        onProgress: ((Float) -> Unit)? = null
+    ): FloatArray {
+        val effectiveLimit = chunkSamplesLimit.coerceIn(1, CHUNK_SAMPLES)
+        val validLen = (samples.size - startSample).coerceIn(0, effectiveLimit)
         val out = FloatArray(N_MELS * MAX_FRAMES)
 
         // Precompute reflect-padded active audio buffer (only up to validLen + padding for speed!)
@@ -148,6 +156,7 @@ object WhisperLogMelExtractor {
         val power = DoubleArray(NUM_BINS)
 
         var maxLog = Double.NEGATIVE_INFINITY
+        var lastReport = 0f
 
         for (t in 0 until MAX_FRAMES) {
             if (t >= activeFrames) {
@@ -156,6 +165,19 @@ object WhisperLogMelExtractor {
                 }
                 if (silenceLog > maxLog) maxLog = silenceLog.toDouble()
                 continue
+            }
+
+            if ((t and 63) == 0) {
+                if (isCancelled?.invoke() == true) {
+                    throw AudioPcmDecoder.CancelledException()
+                }
+                if (activeFrames > 0 && onProgress != null) {
+                    val frac = t.toFloat() / activeFrames.toFloat()
+                    if (frac - lastReport >= 0.1f) {
+                        lastReport = frac
+                        onProgress(frac)
+                    }
+                }
             }
 
             val baseCenter = t * HOP_LENGTH - HALF_FFT
@@ -191,6 +213,7 @@ object WhisperLogMelExtractor {
             val c = if (out[i] < clampFloor) clampFloor else out[i]
             out[i] = (c + 4.0f) * 0.25f
         }
+        onProgress?.invoke(1f)
         return out
     }
 

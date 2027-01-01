@@ -21,6 +21,7 @@ import kotlin.math.min
 object AudioPcmDecoder {
     private const val TARGET_SAMPLE_RATE = WhisperOnnxSpec.TARGET_SAMPLE_RATE // 16_000
     private const val TIMEOUT_US = 10_000L
+    private const val MAX_EMPTY_EOS_POLLS = 500
     // Safety cap: ~90 minutes at 16 kHz mono float (~345 MB) prevents runaway OOM on huge corrupt streams
     private const val MAX_OUTPUT_SAMPLES = 90 * 60 * TARGET_SAMPLE_RATE
 
@@ -96,6 +97,7 @@ object AudioPcmDecoder {
             var prevFrameSample = 0f
             var hasPrevSample = false
             val monoScratch = FloatArray(16_384)
+            var emptyEosPolls = 0
 
             while (!isOutputDone) {
                 if (isCancelled()) {
@@ -122,7 +124,16 @@ object AudioPcmDecoder {
 
                 val outIndex = codec.dequeueOutputBuffer(bufferInfo, TIMEOUT_US)
                 when {
+                    outIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                        if (isInputDone) {
+                            emptyEosPolls++
+                            if (emptyEosPolls >= MAX_EMPTY_EOS_POLLS) {
+                                isOutputDone = true
+                            }
+                        }
+                    }
                     outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        emptyEosPolls = 0
                         val newFmt = codec.outputFormat
                         sampleRate = newFmt.getIntegerOrDefault(MediaFormat.KEY_SAMPLE_RATE, sampleRate)
                         channelCount = newFmt.getIntegerOrDefault(MediaFormat.KEY_CHANNEL_COUNT, channelCount).coerceAtLeast(1)
@@ -130,6 +141,7 @@ object AudioPcmDecoder {
                         resampleRatio = sampleRate.toDouble() / TARGET_SAMPLE_RATE.toDouble()
                     }
                     outIndex >= 0 -> {
+                        emptyEosPolls = 0
                         val outBuffer = codec.getOutputBuffer(outIndex)
                         if (outBuffer != null && bufferInfo.size > 0) {
                             outBuffer.position(bufferInfo.offset)
