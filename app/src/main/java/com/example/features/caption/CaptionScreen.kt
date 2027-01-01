@@ -73,10 +73,7 @@ fun CaptionScreen(
     onSaveSrtUri: (android.net.Uri) -> Unit,
     onCopySrt: () -> Unit,
     onDismissStatusMessage: () -> Unit,
-    onUpdateRowView: (CaptionRowViewMode) -> Unit,
-    onUpdateHighlightMode: (CaptionHighlightMode) -> Unit,
-    onUpdateHighlightColor: (Long) -> Unit,
-    onUpdateAnimationMode: (CaptionAnimationMode) -> Unit
+    onUpdateStyleSettings: ((CaptionStyleSettings) -> CaptionStyleSettings) -> Unit
 ) {
     val palette = LocalS5Palette.current
 
@@ -246,14 +243,11 @@ fun CaptionScreen(
                     )
                 }
 
-                // Card 4: Row View, Highlight + Color Panel, and Animation Controls
+                // Card 4: Style & Color Tabs with Floating Panels
                 item(key = "style_controls_card") {
                     CaptionStyleControlsCard(
                         styleSettings = state.styleSettings,
-                        onSelectRowView = onUpdateRowView,
-                        onSelectHighlightMode = onUpdateHighlightMode,
-                        onHighlightColorChange = onUpdateHighlightColor,
-                        onSelectAnimationMode = onUpdateAnimationMode
+                        onUpdateStyleSettings = onUpdateStyleSettings
                     )
                 }
 

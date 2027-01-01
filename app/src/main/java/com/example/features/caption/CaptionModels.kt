@@ -33,11 +33,72 @@ enum class CaptionAnimationMode {
 }
 
 @Serializable
+enum class CaptionStyleTab {
+    STYLE,
+    COLOR
+}
+
+@Serializable
+enum class CaptionPaintMode {
+    COLOR,
+    GRADIENT
+}
+
+@Serializable
+data class CaptionGradientStop(
+    val colorArgb: Long,
+    val position: Float
+)
+
+@Serializable
+data class CaptionGradientConfig(
+    val stops: List<CaptionGradientStop> = listOf(
+        CaptionGradientStop(colorArgb = 0xFFFFD60AL, position = 0f),
+        CaptionGradientStop(colorArgb = 0xFFFF375FL, position = 1f)
+    ),
+    val angleDegrees: Float = 0f
+)
+
+@Serializable
 data class CaptionStyleSettings(
     val rowView: CaptionRowViewMode = CaptionRowViewMode.SENTENCE,
+    val highlightEnabled: Boolean = true,
     val highlightMode: CaptionHighlightMode = CaptionHighlightMode.WORD,
     val highlightColorArgb: Long = 0xFFD6FF1AL,
-    val animationMode: CaptionAnimationMode = CaptionAnimationMode.SIMPLE
+    val highlightRadiusPercent: Int = 28,
+    val highlightSizePercent: Int = 24,
+    val animationMode: CaptionAnimationMode = CaptionAnimationMode.SIMPLE,
+    // Color tab: 1. Text Color
+    val textColorEnabled: Boolean = true,
+    val textColorPaintMode: CaptionPaintMode = CaptionPaintMode.COLOR,
+    val textColorArgb: Long = 0xFFFFFFFFL,
+    val textGradient: CaptionGradientConfig = CaptionGradientConfig(
+        stops = listOf(
+            CaptionGradientStop(0xFFFFD60AL, 0f),
+            CaptionGradientStop(0xFFFF375FL, 1f)
+        ),
+        angleDegrees = 0f
+    ),
+    // Color tab: 2. Shadow & Outer Glow
+    val shadowEnabled: Boolean = false,
+    val shadowColorArgb: Long = 0xFF000000L,
+    val shadowOpacityPercent: Int = 100,
+    val shadowBlurRadius: Int = 10,
+    val shadowOuterGlowEnabled: Boolean = false,
+    val shadowOffsetX: Int = 0,
+    val shadowOffsetY: Int = 4,
+    // Color tab: 3. Stroke
+    val strokeEnabled: Boolean = false,
+    val strokePaintMode: CaptionPaintMode = CaptionPaintMode.COLOR,
+    val strokeColorArgb: Long = 0xFF000000L,
+    val strokeGradient: CaptionGradientConfig = CaptionGradientConfig(
+        stops = listOf(
+            CaptionGradientStop(0xFF00E5FFL, 0f),
+            CaptionGradientStop(0xFFFF00E5L, 1f)
+        ),
+        angleDegrees = 45f
+    ),
+    val strokeWidth: Int = 8
 )
 
 @Serializable

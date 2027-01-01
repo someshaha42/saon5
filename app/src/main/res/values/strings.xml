@@ -128,4 +128,26 @@
     <string name="cd_caption_preview_play">Play caption preview</string>
     <string name="cd_caption_preview_pause">Pause caption preview</string>
     <string name="cd_caption_preview_restart">Restart caption preview</string>
+    <string name="caption_tab_style">Style</string>
+    <string name="caption_tab_color">Color</string>
+    <string name="caption_bg_settings_label">Background</string>
+    <string name="caption_bg_radius_label">Radius</string>
+    <string name="caption_bg_size_label">Size</string>
+    <string name="caption_color_text_title">Text Color</string>
+    <string name="caption_color_shadow_title">Shadow</string>
+    <string name="caption_color_stroke_title">Stroke</string>
+    <string name="caption_paint_mode_color">Color</string>
+    <string name="caption_paint_mode_gradient">Gradient</string>
+    <string name="caption_shadow_opacity">Opacity</string>
+    <string name="caption_shadow_blur">Blur Radius</string>
+    <string name="caption_shadow_outer_glow">Outer Glow</string>
+    <string name="caption_shadow_offset_x">Offset X</string>
+    <string name="caption_shadow_offset_y">Offset Y</string>
+    <string name="caption_stroke_width">Stroke Width</string>
+    <string name="caption_gradient_editor_title">Gradient Editor</string>
+    <string name="caption_gradient_custom">Custom Gradient</string>
+    <string name="caption_gradient_angle">Angle</string>
+    <string name="caption_gradient_apply">OK</string>
+    <string name="caption_gradient_cancel">Cancel</string>
+    <string name="caption_reset">Reset</string>
 </resources>

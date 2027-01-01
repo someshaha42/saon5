@@ -1,7 +1,6 @@
 package com.example.features.caption
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -45,7 +44,12 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -55,6 +59,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -68,9 +73,9 @@ import java.util.Locale
 /**
  * Interactive single-row animated caption preview card.
  *
- * Strictly enforces a single row in BOTH Sentence and Word Row View modes (never wraps to a
- * second line). Demonstrates sequential one-by-one highlighting for Sentence, Word, and Letter
- * modes with the chosen highlight color and either Simple or Span animation.
+ * - Strictly enforces a single row in BOTH Sentence and Word Row View modes (never wraps).
+ * - Highlight ONLY draws an animated background box behind the active unit (never alters text color).
+ * - Renders Text Color (solid or gradient), Shadow + Outer Glow, and Stroke (solid or gradient).
  */
 @Composable
 fun CaptionStylePreviewCard(
@@ -100,10 +105,6 @@ fun CaptionStylePreviewCard(
     val frame = remember(timeline, currentMs) {
         CaptionTimingEngine.resolveFrame(timeline, currentMs)
     }
-    val highlightColor = remember(styleSettings.highlightColorArgb) {
-        Color(styleSettings.highlightColorArgb.toInt())
-    }
-    val baseTextColor = Color.White
 
     Column(
         modifier = modifier
@@ -114,7 +115,7 @@ fun CaptionStylePreviewCard(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Card header
+        // Header
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -164,7 +165,7 @@ fun CaptionStylePreviewCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(78.dp)
+                .height(86.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .background(Color.Black.copy(alpha = 0.88f))
                 .border(1.dp, palette.borderSubtle, RoundedCornerShape(12.dp))
@@ -174,9 +175,7 @@ fun CaptionStylePreviewCard(
         ) {
             SingleRowAnimatedCaption(
                 frame = frame,
-                styleSettings = styleSettings,
-                highlightColor = highlightColor,
-                baseTextColor = baseTextColor
+                styleSettings = styleSettings
             )
         }
 
@@ -250,37 +249,26 @@ fun CaptionStylePreviewCard(
             )
         }
 
-        // Mode & single-row guarantee note
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = stringResource(R.string.caption_preview_single_row_hint),
-                color = palette.textMuted,
-                fontFamily = InterFont,
-                fontSize = 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-        }
+        Text(
+            text = stringResource(R.string.caption_preview_single_row_hint),
+            color = palette.textMuted,
+            fontFamily = InterFont,
+            fontSize = 11.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
 @Composable
 private fun SingleRowAnimatedCaption(
     frame: ActiveCaptionFrame,
-    styleSettings: CaptionStyleSettings,
-    highlightColor: Color,
-    baseTextColor: Color
+    styleSettings: CaptionStyleSettings
 ) {
     val isSpan = styleSettings.animationMode == CaptionAnimationMode.SPAN
 
     when (styleSettings.rowView) {
         CaptionRowViewMode.SENTENCE -> {
-            // Key by sentence id (or -1 during pause gap) so previous sentence clears on pause/end.
             AnimatedContent(
                 targetState = frame.sentence?.id ?: -1,
                 transitionSpec = {
@@ -300,24 +288,19 @@ private fun SingleRowAnimatedCaption(
                     null
                 }
                 if (sentence == null) {
-                    // Explicitly clear previous sentence during pause/silence gap
                     Spacer(Modifier.height(28.dp))
                 } else {
                     SingleRowSentenceRenderer(
                         sentence = sentence,
                         activeWordIndex = frame.activeWordIndex,
                         activeLetterInWordIndex = frame.activeLetterInWordIndex,
-                        highlightMode = styleSettings.highlightMode,
-                        highlightColor = highlightColor,
-                        baseTextColor = baseTextColor,
-                        isSpanAnimation = isSpan
+                        styleSettings = styleSettings
                     )
                 }
             }
         }
 
         CaptionRowViewMode.WORD -> {
-            // Key by sentence+word so each new word cleanly replaces the previous word in the SAME single row.
             val wordKey = if (frame.sentence != null && frame.word != null) {
                 "${frame.sentence.id}_${frame.word.wordIndex}"
             } else {
@@ -348,10 +331,7 @@ private fun SingleRowAnimatedCaption(
                     SingleRowWordRenderer(
                         word = word,
                         activeLetterIndex = frame.activeLetterInWordIndex,
-                        highlightMode = styleSettings.highlightMode,
-                        highlightColor = highlightColor,
-                        baseTextColor = baseTextColor,
-                        isSpanAnimation = isSpan
+                        styleSettings = styleSettings
                     )
                 }
             }
@@ -364,33 +344,37 @@ private fun SingleRowSentenceRenderer(
     sentence: TimedSentence,
     activeWordIndex: Int,
     activeLetterInWordIndex: Int,
-    highlightMode: CaptionHighlightMode,
-    highlightColor: Color,
-    baseTextColor: Color,
-    isSpanAnimation: Boolean
+    styleSettings: CaptionStyleSettings
 ) {
     val textMeasurer = rememberTextMeasurer()
     val density = LocalDensity.current
+    val isSpan = styleSettings.animationMode == CaptionAnimationMode.SPAN
+    val highlightColor = remember(styleSettings.highlightColorArgb) {
+        Color(styleSettings.highlightColorArgb.toInt())
+    }
+    val cornerRadius = (styleSettings.highlightRadiusPercent.coerceIn(0, 100) * 0.24f).dp
+    val padH = (styleSettings.highlightSizePercent.coerceIn(0, 100) * 0.14f).dp
+    val padV = (styleSettings.highlightSizePercent.coerceIn(0, 100) * 0.08f).dp
 
     BoxWithConstraints(
         modifier = Modifier.fillMaxWidth(),
         contentAlignment = Alignment.Center
     ) {
-        val availableWidthPx = with(density) { (maxWidth - 8.dp).toPx().coerceAtLeast(1f) }
-        val fittedFontSize = remember(sentence.text, availableWidthPx, isSpanAnimation) {
+        val availableWidthPx = with(density) { (maxWidth - 16.dp).toPx().coerceAtLeast(1f) }
+        val fittedFontSize = remember(sentence.text, availableWidthPx, isSpan, styleSettings.highlightSizePercent) {
+            val extraPadReserve = (styleSettings.highlightSizePercent * 0.25f)
             computeSingleRowFontSize(
                 text = sentence.text,
-                maxWidthPx = availableWidthPx,
+                maxWidthPx = (availableWidthPx - with(density) { extraPadReserve.dp.toPx() }).coerceAtLeast(40f),
                 measureTextWidth = { candidateSp ->
-                    val style = TextStyle(
-                        fontFamily = InterFont,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = candidateSp,
-                        letterSpacing = if (isSpanAnimation) 0.5.sp else 0.sp
-                    )
                     textMeasurer.measure(
                         text = AnnotatedString(sentence.text),
-                        style = style,
+                        style = TextStyle(
+                            fontFamily = InterFont,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = candidateSp,
+                            letterSpacing = if (isSpan) 0.4.sp else 0.sp
+                        ),
                         maxLines = 1,
                         softWrap = false
                     ).size.width.toFloat()
@@ -400,8 +384,6 @@ private fun SingleRowSentenceRenderer(
             )
         }
 
-        // Fallback horizontal scroll only if a very long sentence still exceeds 13.sp on a narrow screen.
-        // Because we use Row + maxLines=1 + softWrap=false, a second line or wrapping is IMPOSSIBLE.
         val scrollState = rememberScrollState()
         val sentenceProgress = if (sentence.words.size > 1 && activeWordIndex >= 0) {
             activeWordIndex.toFloat() / (sentence.words.size - 1).toFloat()
@@ -416,59 +398,66 @@ private fun SingleRowSentenceRenderer(
             }
         }
 
-        val wholeSentenceHighlighted = highlightMode == CaptionHighlightMode.SENTENCE
-        val sentenceSpanScale by animateFloatAsState(
-            targetValue = if (wholeSentenceHighlighted && isSpanAnimation) 1.04f else 1f,
-            animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
-            label = "sentence_span_scale"
+        val showSentenceBg = styleSettings.highlightEnabled &&
+            styleSettings.highlightMode == CaptionHighlightMode.SENTENCE
+        val sentenceBgAlpha by animateFloatAsState(
+            targetValue = if (showSentenceBg) highlightColor.alpha else 0f,
+            animationSpec = tween(130),
+            label = "sentence_bg_alpha"
         )
-        val sentencePillAlpha by animateFloatAsState(
-            targetValue = if (wholeSentenceHighlighted && isSpanAnimation) 0.20f else 0f,
-            animationSpec = tween(160),
-            label = "sentence_pill_alpha"
+        val sentenceScale by animateFloatAsState(
+            targetValue = if (showSentenceBg && isSpan) 1.04f else 1f,
+            animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
+            label = "sentence_bg_scale"
         )
 
         Row(
             modifier = Modifier
                 .horizontalScroll(scrollState, enabled = false)
                 .graphicsLayer {
-                    scaleX = sentenceSpanScale
-                    scaleY = sentenceSpanScale
+                    scaleX = sentenceScale
+                    scaleY = sentenceScale
                 }
-                .clip(RoundedCornerShape(8.dp))
-                .background(highlightColor.copy(alpha = sentencePillAlpha))
+                .clip(RoundedCornerShape(cornerRadius))
+                .background(
+                    if (showSentenceBg) highlightColor.copy(alpha = sentenceBgAlpha)
+                    else Color.Transparent
+                )
                 .padding(
-                    horizontal = if (wholeSentenceHighlighted && isSpanAnimation) 8.dp else 0.dp,
-                    vertical = if (wholeSentenceHighlighted && isSpanAnimation) 3.dp else 0.dp
+                    horizontal = if (showSentenceBg) padH else 0.dp,
+                    vertical = if (showSentenceBg) padV else 0.dp
                 ),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(if (isSpanAnimation) 5.dp else 4.dp)
+            horizontalArrangement = Arrangement.spacedBy(if (isSpan) 6.dp else 5.dp)
         ) {
             sentence.words.forEach { word ->
                 val isWordActive = word.wordIndex == activeWordIndex
-                when (highlightMode) {
+                when (styleSettings.highlightMode) {
                     CaptionHighlightMode.SENTENCE -> {
-                        Text(
+                        StyledCaptionText(
                             text = word.text,
-                            color = highlightColor,
-                            fontFamily = InterFont,
-                            fontWeight = FontWeight.Bold,
                             fontSize = fittedFontSize,
-                            letterSpacing = if (isSpanAnimation) 0.5.sp else 0.sp,
-                            maxLines = 1,
-                            softWrap = false
+                            letterSpacing = if (isSpan) 0.4.sp else 0.sp,
+                            styleSettings = styleSettings
                         )
                     }
 
                     CaptionHighlightMode.WORD -> {
-                        AnimatedWordToken(
-                            text = word.text,
-                            isActive = isWordActive,
+                        HighlightBackgroundToken(
+                            showHighlightBg = styleSettings.highlightEnabled && isWordActive,
                             highlightColor = highlightColor,
-                            baseTextColor = baseTextColor,
-                            fontSize = fittedFontSize,
-                            isSpanAnimation = isSpanAnimation
-                        )
+                            cornerRadius = cornerRadius,
+                            padH = padH,
+                            padV = padV,
+                            isSpan = isSpan
+                        ) {
+                            StyledCaptionText(
+                                text = word.text,
+                                fontSize = fittedFontSize,
+                                letterSpacing = if (isWordActive && isSpan && styleSettings.highlightEnabled) 0.4.sp else 0.sp,
+                                styleSettings = styleSettings
+                            )
+                        }
                     }
 
                     CaptionHighlightMode.LETTER -> {
@@ -479,14 +468,21 @@ private fun SingleRowSentenceRenderer(
                             word.letters.forEach { letter ->
                                 val isLetterActive = isWordActive &&
                                     letter.indexInWord == activeLetterInWordIndex
-                                AnimatedLetterToken(
-                                    char = letter.char,
-                                    isActive = isLetterActive,
+                                HighlightBackgroundToken(
+                                    showHighlightBg = styleSettings.highlightEnabled && isLetterActive,
                                     highlightColor = highlightColor,
-                                    baseTextColor = baseTextColor,
-                                    fontSize = fittedFontSize,
-                                    isSpanAnimation = isSpanAnimation
-                                )
+                                    cornerRadius = cornerRadius.coerceAtMost(14.dp),
+                                    padH = (padH * 0.4f).coerceAtLeast(if (styleSettings.highlightEnabled && isLetterActive) 1.dp else 0.dp),
+                                    padV = (padV * 0.7f),
+                                    isSpan = isSpan
+                                ) {
+                                    StyledCaptionText(
+                                        text = letter.char.toString(),
+                                        fontSize = fittedFontSize,
+                                        letterSpacing = 0.sp,
+                                        styleSettings = styleSettings
+                                    )
+                                }
                             }
                         }
                     }
@@ -500,19 +496,23 @@ private fun SingleRowSentenceRenderer(
 private fun SingleRowWordRenderer(
     word: TimedWord,
     activeLetterIndex: Int,
-    highlightMode: CaptionHighlightMode,
-    highlightColor: Color,
-    baseTextColor: Color,
-    isSpanAnimation: Boolean
+    styleSettings: CaptionStyleSettings
 ) {
     val textMeasurer = rememberTextMeasurer()
     val density = LocalDensity.current
+    val isSpan = styleSettings.animationMode == CaptionAnimationMode.SPAN
+    val highlightColor = remember(styleSettings.highlightColorArgb) {
+        Color(styleSettings.highlightColorArgb.toInt())
+    }
+    val cornerRadius = (styleSettings.highlightRadiusPercent.coerceIn(0, 100) * 0.28f).dp
+    val padH = (styleSettings.highlightSizePercent.coerceIn(0, 100) * 0.18f).dp
+    val padV = (styleSettings.highlightSizePercent.coerceIn(0, 100) * 0.10f).dp
 
     BoxWithConstraints(
         modifier = Modifier.fillMaxWidth(),
         contentAlignment = Alignment.Center
     ) {
-        val availableWidthPx = with(density) { (maxWidth - 16.dp).toPx().coerceAtLeast(1f) }
+        val availableWidthPx = with(density) { (maxWidth - 20.dp).toPx().coerceAtLeast(1f) }
         val fittedFontSize = remember(word.text, availableWidthPx) {
             computeSingleRowFontSize(
                 text = word.text,
@@ -534,17 +534,24 @@ private fun SingleRowWordRenderer(
             )
         }
 
-        when (highlightMode) {
+        when (styleSettings.highlightMode) {
             CaptionHighlightMode.SENTENCE,
             CaptionHighlightMode.WORD -> {
-                AnimatedWordToken(
-                    text = word.text,
-                    isActive = true,
+                HighlightBackgroundToken(
+                    showHighlightBg = styleSettings.highlightEnabled,
                     highlightColor = highlightColor,
-                    baseTextColor = baseTextColor,
-                    fontSize = fittedFontSize,
-                    isSpanAnimation = isSpanAnimation
-                )
+                    cornerRadius = cornerRadius,
+                    padH = padH,
+                    padV = padV,
+                    isSpan = isSpan
+                ) {
+                    StyledCaptionText(
+                        text = word.text,
+                        fontSize = fittedFontSize,
+                        letterSpacing = if (isSpan && styleSettings.highlightEnabled) 0.5.sp else 0.sp,
+                        styleSettings = styleSettings
+                    )
+                }
             }
 
             CaptionHighlightMode.LETTER -> {
@@ -553,14 +560,22 @@ private fun SingleRowWordRenderer(
                     horizontalArrangement = Arrangement.Center
                 ) {
                     word.letters.forEach { letter ->
-                        AnimatedLetterToken(
-                            char = letter.char,
-                            isActive = letter.indexInWord == activeLetterIndex,
+                        val isLetterActive = letter.indexInWord == activeLetterIndex
+                        HighlightBackgroundToken(
+                            showHighlightBg = styleSettings.highlightEnabled && isLetterActive,
                             highlightColor = highlightColor,
-                            baseTextColor = baseTextColor,
-                            fontSize = fittedFontSize,
-                            isSpanAnimation = isSpanAnimation
-                        )
+                            cornerRadius = cornerRadius.coerceAtMost(16.dp),
+                            padH = (padH * 0.4f).coerceAtLeast(if (styleSettings.highlightEnabled && isLetterActive) 1.dp else 0.dp),
+                            padV = (padV * 0.7f),
+                            isSpan = isSpan
+                        ) {
+                            StyledCaptionText(
+                                text = letter.char.toString(),
+                                fontSize = fittedFontSize,
+                                letterSpacing = 0.sp,
+                                styleSettings = styleSettings
+                            )
+                        }
                     }
                 }
             }
@@ -568,34 +583,39 @@ private fun SingleRowWordRenderer(
     }
 }
 
+/**
+ * Adds ONLY a background highlight box behind the active unit.
+ * NEVER changes the child text's color.
+ */
 @Composable
-private fun AnimatedWordToken(
-    text: String,
-    isActive: Boolean,
+private fun HighlightBackgroundToken(
+    showHighlightBg: Boolean,
     highlightColor: Color,
-    baseTextColor: Color,
-    fontSize: TextUnit,
-    isSpanAnimation: Boolean
+    cornerRadius: Dp,
+    padH: Dp,
+    padV: Dp,
+    isSpan: Boolean,
+    content: @Composable () -> Unit
 ) {
-    val textColor by animateColorAsState(
-        targetValue = if (isActive) highlightColor else baseTextColor,
-        animationSpec = tween(durationMillis = 80),
-        label = "word_color"
+    val bgAlpha by animateFloatAsState(
+        targetValue = if (showHighlightBg) highlightColor.alpha else 0f,
+        animationSpec = tween(durationMillis = 75),
+        label = "hl_bg_alpha"
     )
     val scale by animateFloatAsState(
-        targetValue = if (isActive && isSpanAnimation) 1.12f else 1f,
-        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
-        label = "word_scale"
+        targetValue = if (showHighlightBg && isSpan) 1.09f else 1f,
+        animationSpec = spring(dampingRatio = 0.68f, stiffness = Spring.StiffnessMedium),
+        label = "hl_bg_scale"
     )
-    val bgAlpha by animateFloatAsState(
-        targetValue = if (isActive && isSpanAnimation) 0.24f else 0f,
-        animationSpec = tween(durationMillis = 100),
-        label = "word_bg_alpha"
+    val animPadH by animateDpAsState(
+        targetValue = if (showHighlightBg) padH else 0.dp,
+        animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium),
+        label = "hl_pad_h"
     )
-    val padHorizontal by animateDpAsState(
-        targetValue = if (isActive && isSpanAnimation) 6.dp else 0.dp,
-        animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMedium),
-        label = "word_pad_h"
+    val animPadV by animateDpAsState(
+        targetValue = if (showHighlightBg) padV else 0.dp,
+        animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium),
+        label = "hl_pad_v"
     )
 
     Box(
@@ -604,69 +624,204 @@ private fun AnimatedWordToken(
                 scaleX = scale
                 scaleY = scale
             }
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(cornerRadius))
             .background(highlightColor.copy(alpha = bgAlpha))
-            .padding(horizontal = padHorizontal, vertical = if (isActive && isSpanAnimation) 2.dp else 0.dp)
+            .padding(horizontal = animPadH, vertical = animPadV),
+        contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = text,
-            color = textColor,
-            fontFamily = InterFont,
-            fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.SemiBold,
-            fontSize = fontSize,
-            letterSpacing = if (isActive && isSpanAnimation) 0.6.sp else 0.sp,
-            maxLines = 1,
-            softWrap = false
-        )
+        content()
     }
 }
 
+/**
+ * Renders a single-row text unit with the user's Color Tab settings:
+ * 1. Shadow + optional Outer Glow
+ * 2. Stroke (Solid Color or Gradient) strictly behind fill
+ * 3. Text Fill (Solid Color or Gradient, or neutral white if Text Color toggle is OFF)
+ */
 @Composable
-private fun AnimatedLetterToken(
-    char: Char,
-    isActive: Boolean,
-    highlightColor: Color,
-    baseTextColor: Color,
+private fun StyledCaptionText(
+    text: String,
     fontSize: TextUnit,
-    isSpanAnimation: Boolean
+    letterSpacing: TextUnit,
+    styleSettings: CaptionStyleSettings
 ) {
-    val textColor by animateColorAsState(
-        targetValue = if (isActive) highlightColor else baseTextColor,
-        animationSpec = tween(durationMillis = 55),
-        label = "letter_color"
-    )
-    val scale by animateFloatAsState(
-        targetValue = if (isActive && isSpanAnimation) 1.24f else 1f,
-        animationSpec = spring(dampingRatio = 0.6f, stiffness = Spring.StiffnessMedium),
-        label = "letter_scale"
-    )
-    val bgAlpha by animateFloatAsState(
-        targetValue = if (isActive && isSpanAnimation) 0.28f else 0f,
-        animationSpec = tween(durationMillis = 70),
-        label = "letter_bg_alpha"
-    )
-    val padHorizontal by animateDpAsState(
-        targetValue = if (isActive && isSpanAnimation) 2.dp else 0.dp,
-        animationSpec = tween(durationMillis = 70),
-        label = "letter_pad_h"
-    )
+    val density = LocalDensity.current
+    val baseFontWeight = FontWeight.Bold
 
-    Box(
-        modifier = Modifier
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .clip(RoundedCornerShape(4.dp))
-            .background(highlightColor.copy(alpha = bgAlpha))
-            .padding(horizontal = padHorizontal)
+    // Approximate token bounds for crisp linear gradients matching the text box
+    val textWidthPx = with(density) { (text.length.coerceAtLeast(1) * fontSize.toPx() * 0.62f).coerceAtLeast(12f) }
+    val textHeightPx = with(density) { (fontSize.toPx() * 1.25f).coerceAtLeast(12f) }
+
+    val fillStyle = remember(
+        styleSettings.textColorEnabled,
+        styleSettings.textColorPaintMode,
+        styleSettings.textColorArgb,
+        styleSettings.textGradient,
+        fontSize,
+        letterSpacing,
+        textWidthPx,
+        textHeightPx
     ) {
-        Text(
-            text = char.toString(),
-            color = textColor,
+        val base = TextStyle(
             fontFamily = InterFont,
-            fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.SemiBold,
+            fontWeight = baseFontWeight,
             fontSize = fontSize,
+            letterSpacing = letterSpacing
+        )
+        when {
+            !styleSettings.textColorEnabled -> base.copy(color = Color.White)
+            styleSettings.textColorPaintMode == CaptionPaintMode.GRADIENT -> base.copy(
+                brush = styleSettings.textGradient.toLinearBrush(textWidthPx, textHeightPx)
+            )
+            else -> base.copy(color = Color(styleSettings.textColorArgb.toInt()))
+        }
+    }
+
+    val shadowObject = remember(
+        styleSettings.shadowEnabled,
+        styleSettings.shadowColorArgb,
+        styleSettings.shadowOpacityPercent,
+        styleSettings.shadowBlurRadius,
+        styleSettings.shadowOffsetX,
+        styleSettings.shadowOffsetY,
+        density
+    ) {
+        if (!styleSettings.shadowEnabled) {
+            null
+        } else {
+            val baseColor = Color(styleSettings.shadowColorArgb.toInt())
+            val opacity = (styleSettings.shadowOpacityPercent.coerceIn(0, 100) / 100f)
+            val shadowColor = baseColor.copy(alpha = (baseColor.alpha * opacity).coerceIn(0f, 1f))
+            val blurPx = with(density) { (styleSettings.shadowBlurRadius * 0.6f).dp.toPx() }
+            val ox = with(density) { (styleSettings.shadowOffsetX * 0.35f).dp.toPx() }
+            val oy = with(density) { (styleSettings.shadowOffsetY * 0.35f).dp.toPx() }
+            Shadow(
+                color = shadowColor,
+                offset = Offset(ox, oy),
+                blurRadius = blurPx.coerceAtLeast(0.5f)
+            )
+        }
+    }
+
+    val outerGlowShadow = remember(
+        styleSettings.shadowEnabled,
+        styleSettings.shadowOuterGlowEnabled,
+        styleSettings.shadowColorArgb,
+        styleSettings.shadowOpacityPercent,
+        styleSettings.shadowBlurRadius,
+        density
+    ) {
+        if (!styleSettings.shadowEnabled || !styleSettings.shadowOuterGlowEnabled) {
+            null
+        } else {
+            val baseColor = Color(styleSettings.shadowColorArgb.toInt())
+            val opacity = (styleSettings.shadowOpacityPercent.coerceIn(0, 100) / 100f)
+            val glowColor = baseColor.copy(alpha = (baseColor.alpha * opacity).coerceIn(0f, 1f))
+            val glowBlurPx = with(density) { ((styleSettings.shadowBlurRadius.coerceAtLeast(6)) * 1.15f).dp.toPx() }
+            Shadow(
+                color = glowColor,
+                offset = Offset.Zero,
+                blurRadius = glowBlurPx
+            )
+        }
+    }
+
+    val strokeWidthPx = remember(styleSettings.strokeEnabled, styleSettings.strokeWidth, density) {
+        if (!styleSettings.strokeEnabled || styleSettings.strokeWidth <= 0) 0f
+        else with(density) { (styleSettings.strokeWidth * 0.42f).dp.toPx() }
+    }
+
+    Box(contentAlignment = Alignment.Center) {
+        // Layer 1: Outer glow halo (drawn strictly behind when enabled)
+        if (outerGlowShadow != null) {
+            Text(
+                text = text,
+                style = TextStyle(
+                    fontFamily = InterFont,
+                    fontWeight = baseFontWeight,
+                    fontSize = fontSize,
+                    letterSpacing = letterSpacing,
+                    color = outerGlowShadow.color,
+                    shadow = outerGlowShadow
+                ),
+                maxLines = 1,
+                softWrap = false
+            )
+            // Second pass intensifies the halo to match Video 2's Outer Glow look
+            Text(
+                text = text,
+                style = TextStyle(
+                    fontFamily = InterFont,
+                    fontWeight = baseFontWeight,
+                    fontSize = fontSize,
+                    letterSpacing = letterSpacing,
+                    color = Color.Transparent,
+                    shadow = outerGlowShadow
+                ),
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+
+        // Layer 2: Drop shadow (when shadow enabled)
+        if (shadowObject != null) {
+            Text(
+                text = text,
+                style = TextStyle(
+                    fontFamily = InterFont,
+                    fontWeight = baseFontWeight,
+                    fontSize = fontSize,
+                    letterSpacing = letterSpacing,
+                    color = shadowObject.color,
+                    shadow = shadowObject
+                ),
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+
+        // Layer 3: Stroke outline (strictly behind fill so letters stay crisp)
+        if (strokeWidthPx > 0f) {
+            val strokeStyle = if (styleSettings.strokePaintMode == CaptionPaintMode.GRADIENT) {
+                TextStyle(
+                    fontFamily = InterFont,
+                    fontWeight = baseFontWeight,
+                    fontSize = fontSize,
+                    letterSpacing = letterSpacing,
+                    brush = styleSettings.strokeGradient.toLinearBrush(textWidthPx, textHeightPx),
+                    drawStyle = Stroke(
+                        width = strokeWidthPx * 2f,
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
+                )
+            } else {
+                TextStyle(
+                    fontFamily = InterFont,
+                    fontWeight = baseFontWeight,
+                    fontSize = fontSize,
+                    letterSpacing = letterSpacing,
+                    color = Color(styleSettings.strokeColorArgb.toInt()),
+                    drawStyle = Stroke(
+                        width = strokeWidthPx * 2f,
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
+                )
+            }
+            Text(
+                text = text,
+                style = strokeStyle,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+
+        // Layer 4: Foreground text fill (unaffected by Highlight!)
+        Text(
+            text = text,
+            style = fillStyle,
             maxLines = 1,
             softWrap = false
         )

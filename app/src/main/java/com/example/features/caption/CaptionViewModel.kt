@@ -96,7 +96,11 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun updateAnimationMode(mode: CaptionAnimationMode) {
-        val updated = _uiState.value.styleSettings.copy(animationMode = mode)
+        updateStyleSettings { it.copy(animationMode = mode) }
+    }
+
+    fun updateStyleSettings(transform: (CaptionStyleSettings) -> CaptionStyleSettings) {
+        val updated = transform(_uiState.value.styleSettings)
         _uiState.update { it.copy(styleSettings = updated) }
         persistStyleSettings(updated)
     }
