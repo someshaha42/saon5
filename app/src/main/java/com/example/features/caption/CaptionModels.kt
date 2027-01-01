@@ -11,7 +11,23 @@ object WhisperModelSpec {
     const val MODEL_META_FILE_NAME = "model_meta.json"
     const val TEMP_IMPORT_FILE_NAME = "ggml-small.bin.importing"
     const val STYLE_SETTINGS_FILE_NAME = "caption_style.json"
+    const val MODEL_CHOICE_FILE_NAME = "caption_model_choice.txt"
     const val TARGET_SAMPLE_RATE = 16_000
+}
+
+object AuroraAsrSpec {
+    const val ASSET_DIR = "aurora_asr"
+    const val MODEL_DIR_NAME = "aurora_asr"
+    const val MODEL_FILE_NAME = "model.onnx"
+    const val VOCAB_FILE_NAME = "vocab.json"
+    const val BPE_FILE_NAME = "bpe256.model"
+    const val TARGET_SAMPLE_RATE = 16_000
+}
+
+@Serializable
+enum class CaptionModelChoice {
+    AURORA_ASR_1M,
+    WHISPER_SMALL
 }
 
 @Serializable
@@ -220,11 +236,20 @@ data class CaptionUiState(
     val statusMessage: String? = null,
     val engineAvailable: Boolean = true,
     val engineInfo: String = "whisper.cpp 1.9.6 (CPU ARM64)",
-    val engineLoadError: String? = null
+    val engineLoadError: String? = null,
+    val selectedModel: CaptionModelChoice = CaptionModelChoice.WHISPER_SMALL,
+    val auroraReady: Boolean = false,
+    val auroraSizeBytes: Long = 0L,
+    val auroraError: String? = null
 ) {
     val isModelReady: Boolean get() = modelState is CaptionModelState.Ready
     val isImportingModel: Boolean get() = modelState is CaptionModelState.Importing
     val isProcessing: Boolean get() = processingState is CaptionProcessingState.Running
+    val isSelectedModelReady: Boolean
+        get() = when (selectedModel) {
+            CaptionModelChoice.AURORA_ASR_1M -> auroraReady
+            CaptionModelChoice.WHISPER_SMALL -> engineAvailable && isModelReady
+        }
     val canStartCaptioning: Boolean
-        get() = engineAvailable && isModelReady && layerTarget is CaptionLayerTarget.Ready && !isProcessing && !isImportingModel
+        get() = isSelectedModelReady && layerTarget is CaptionLayerTarget.Ready && !isProcessing && !isImportingModel
 }

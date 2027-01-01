@@ -80,6 +80,7 @@ fun CaptionScreen(
     onSelectAudioTab: () -> Unit = {},
     onSelectUpscaleTab: () -> Unit = {},
     onBack: () -> Unit,
+    onSelectModel: (CaptionModelChoice) -> Unit = {},
     onImportModelUri: (android.net.Uri) -> Unit,
     onCancelModelImport: () -> Unit,
     onStartCaptioning: () -> Unit,
@@ -211,7 +212,7 @@ fun CaptionScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                if (!state.engineAvailable) {
+                if (state.selectedModel == CaptionModelChoice.WHISPER_SMALL && !state.engineAvailable) {
                     item(key = "engine_error") {
                         CaptionErrorBanner(
                             title = "Offline engine unavailable",
@@ -253,11 +254,16 @@ fun CaptionScreen(
                     }
                 }
 
-                // Card 1: Whisper Small Model (Direct fast import, no SHA-256 check)
+                // Card 1: Speech Model Selector (Built-in AuroraASR-1M + Imported Whisper Small)
                 item(key = "model_card") {
                     WhisperModelCard(
+                        selectedModel = state.selectedModel,
+                        auroraReady = state.auroraReady,
+                        auroraSizeBytes = state.auroraSizeBytes,
+                        auroraError = state.auroraError,
                         modelState = state.modelState,
                         isProcessing = state.isProcessing,
+                        onSelectModel = onSelectModel,
                         onImportClick = { modelPickerLauncher.launch(arrayOf("*/*")) },
                         onCancelImport = onCancelModelImport
                     )
@@ -403,12 +409,22 @@ fun CaptionScreen(
 
 @Composable
 private fun WhisperModelCard(
+    selectedModel: CaptionModelChoice,
+    auroraReady: Boolean,
+    auroraSizeBytes: Long,
+    auroraError: String?,
     modelState: CaptionModelState,
     isProcessing: Boolean,
+    onSelectModel: (CaptionModelChoice) -> Unit,
     onImportClick: () -> Unit,
     onCancelImport: () -> Unit
 ) {
     val palette = LocalS5Palette.current
+    val isImporting = modelState is CaptionModelState.Importing
+    val activeReady = when (selectedModel) {
+        CaptionModelChoice.AURORA_ASR_1M -> auroraReady
+        CaptionModelChoice.WHISPER_SMALL -> modelState is CaptionModelState.Ready
+    }
 
     Column(
         modifier = Modifier
@@ -443,7 +459,7 @@ private fun WhisperModelCard(
                 )
             }
 
-            if (modelState is CaptionModelState.Ready) {
+            if (activeReady) {
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
@@ -467,6 +483,90 @@ private fun WhisperModelCard(
                     )
                 }
             }
+        }
+
+        // Model selector: Built-in AuroraASR-1M vs Imported Whisper Small
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(palette.cardRecessed)
+                .border(1.dp, palette.borderSubtle, RoundedCornerShape(12.dp))
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            CaptionModelSelectorChip(
+                label = stringResource(R.string.caption_model_choice_aurora),
+                subLabel = stringResource(R.string.caption_aurora_badge_builtin),
+                selected = selectedModel == CaptionModelChoice.AURORA_ASR_1M,
+                enabled = !isProcessing && !isImporting,
+                onClick = { onSelectModel(CaptionModelChoice.AURORA_ASR_1M) },
+                testTag = "caption_select_aurora_model",
+                modifier = Modifier.weight(1f)
+            )
+            CaptionModelSelectorChip(
+                label = stringResource(R.string.caption_model_choice_whisper),
+                subLabel = if (modelState is CaptionModelState.Ready) {
+                    stringResource(R.string.caption_model_ready_badge)
+                } else {
+                    stringResource(R.string.caption_import_model)
+                },
+                selected = selectedModel == CaptionModelChoice.WHISPER_SMALL,
+                enabled = !isProcessing && !isImporting,
+                onClick = { onSelectModel(CaptionModelChoice.WHISPER_SMALL) },
+                testTag = "caption_select_whisper_model",
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        if (selectedModel == CaptionModelChoice.AURORA_ASR_1M) {
+            if (auroraError != null && !auroraReady) {
+                CaptionErrorBanner(
+                    title = "AuroraASR-1M unavailable",
+                    message = auroraError
+                )
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.cardRecessed)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.caption_model_choice_aurora),
+                            color = palette.textPrimary,
+                            fontFamily = JetBrainsMonoFont,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val sizeText = if (auroraSizeBytes > 0L) {
+                            "${WhisperModelManager.formatSizeMb(auroraSizeBytes)} • "
+                        } else {
+                            ""
+                        }
+                        Text(
+                            text = sizeText + stringResource(R.string.caption_aurora_subtitle),
+                            color = palette.textSecondary,
+                            fontFamily = InterFont,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+                Text(
+                    text = stringResource(R.string.caption_aurora_limitations),
+                    color = palette.textSecondary,
+                    fontFamily = InterFont,
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp
+                )
+            }
+            return@Column
         }
 
         when (modelState) {
@@ -652,6 +752,54 @@ private fun WhisperModelCard(
 }
 
 @Composable
+private fun CaptionModelSelectorChip(
+    label: String,
+    subLabel: String,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    testTag: String,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalS5Palette.current
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(9.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (selected) palette.accentBlue else palette.cardSurface,
+            contentColor = if (selected) palette.onPrimaryAction else palette.textPrimary,
+            disabledContainerColor = if (selected) palette.accentBlue.copy(alpha = 0.65f) else palette.cardSurface,
+            disabledContentColor = if (selected) palette.onPrimaryAction else palette.textMuted
+        ),
+        elevation = null,
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+        modifier = modifier
+            .height(48.dp)
+            .testTag(testTag)
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = label,
+                fontFamily = InterFont,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subLabel,
+                fontFamily = JetBrainsMonoFont,
+                fontSize = 9.sp,
+                color = if (selected) palette.onPrimaryAction.copy(alpha = 0.85f) else palette.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
 private fun SelectedLayerCaptionCard(
     state: CaptionUiState,
     onGoToTimelineOrHome: () -> Unit,
@@ -829,7 +977,11 @@ private fun SelectedLayerCaptionCard(
 
         if (target is CaptionLayerTarget.Ready) {
             Text(
-                text = stringResource(R.string.caption_auto_policy),
+                text = if (state.selectedModel == CaptionModelChoice.AURORA_ASR_1M) {
+                    stringResource(R.string.caption_aurora_policy)
+                } else {
+                    stringResource(R.string.caption_auto_policy)
+                },
                 color = palette.textSecondary,
                 fontFamily = InterFont,
                 fontSize = 12.sp,
@@ -987,10 +1139,11 @@ private fun CaptionResultsHeaderCard(
                     .padding(horizontal = 10.dp, vertical = 5.dp)
             ) {
                 Text(
-                    text = if (result.isSample) {
-                        stringResource(R.string.caption_preview_sample_badge)
-                    } else {
-                        "${result.detectedLanguageName} (${probPct}%) • $modeLabel"
+                    text = when {
+                        result.isSample -> stringResource(R.string.caption_preview_sample_badge)
+                        result.detectedLanguageName.contains("AuroraASR", ignoreCase = true) ->
+                            result.detectedLanguageName
+                        else -> "${result.detectedLanguageName} (${probPct}%) • $modeLabel"
                     },
                     color = if (result.isSample) palette.textSecondary else palette.accentBlue,
                     fontFamily = InterFont,

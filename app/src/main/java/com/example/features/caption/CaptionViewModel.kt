@@ -27,6 +27,7 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
     private val modelManager = WhisperModelManager(application.applicationContext)
     private val fontManager = CaptionFontManager(application.applicationContext)
     private val engine = WhisperCaptionEngine(application.applicationContext, modelManager)
+    private val auroraEngine = AuroraAsrEngine(application.applicationContext)
 
     private val _uiState = MutableStateFlow(
         CaptionUiState(
@@ -46,6 +47,11 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
             File(getApplication<Application>().filesDir, WhisperModelSpec.MODEL_DIR_NAME),
             WhisperModelSpec.STYLE_SETTINGS_FILE_NAME
         )
+    private val modelChoiceFile: File
+        get() = File(
+            File(getApplication<Application>().filesDir, WhisperModelSpec.MODEL_DIR_NAME),
+            WhisperModelSpec.MODEL_CHOICE_FILE_NAME
+        )
 
     private var importJob: Job? = null
     private var captionJob: Job? = null
@@ -55,8 +61,53 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
 
     init {
         refreshModelState()
+        loadAuroraState()
         loadStyleSettings()
         loadImportedFonts()
+    }
+
+    private fun loadAuroraState() {
+        viewModelScope.launch {
+            val (status, savedChoice) = withContext(Dispatchers.IO) {
+                val st = auroraEngine.ensureAssetsExtracted()
+                val choice = runCatching {
+                    val f = modelChoiceFile
+                    if (f.isFile) CaptionModelChoice.valueOf(f.readText(Charsets.UTF_8).trim())
+                    else null
+                }.getOrNull()
+                st to choice
+            }
+            _uiState.update { current ->
+                val resolvedChoice = when {
+                    savedChoice != null -> savedChoice
+                    status.isReady && current.modelState !is CaptionModelState.Ready -> CaptionModelChoice.AURORA_ASR_1M
+                    else -> current.selectedModel
+                }
+                current.copy(
+                    auroraReady = status.isReady,
+                    auroraSizeBytes = status.totalSizeBytes,
+                    auroraError = status.errorMessage,
+                    selectedModel = resolvedChoice
+                )
+            }
+        }
+    }
+
+    fun selectModel(choice: CaptionModelChoice) {
+        if (_uiState.value.isProcessing || _uiState.value.isImportingModel) {
+            _uiState.update {
+                it.copy(statusMessage = "Wait for the active task to finish before switching models.")
+            }
+            return
+        }
+        _uiState.update { it.copy(selectedModel = choice, statusMessage = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val f = modelChoiceFile
+                f.parentFile?.mkdirs()
+                f.writeText(choice.name, Charsets.UTF_8)
+            }
+        }
     }
 
     private fun loadImportedFonts() {
@@ -288,9 +339,13 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
 
     fun startCaptioning() {
         val current = _uiState.value
-        val modelReady = current.modelState as? CaptionModelState.Ready ?: return
         val readyTarget = current.layerTarget as? CaptionLayerTarget.Ready ?: return
         if (current.isProcessing || current.isImportingModel) return
+
+        val selectedModel = current.selectedModel
+        val whisperModelReady = current.modelState as? CaptionModelState.Ready
+        if (selectedModel == CaptionModelChoice.WHISPER_SMALL && whisperModelReady == null) return
+        if (selectedModel == CaptionModelChoice.AURORA_ASR_1M && !current.auroraReady) return
 
         captionJob = viewModelScope.launch {
             _uiState.update {
@@ -304,28 +359,42 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
                 )
             }
 
-            val outcome = withContext(Dispatchers.IO) {
-                engine.processLayerAudio(
-                    layerId = readyTarget.layerId,
-                    mediaUri = readyTarget.mediaUri,
-                    sourceName = readyTarget.layerName,
-                    modelPath = modelReady.filePath,
-                    onProgress = { pct, stage ->
-                        _uiState.update { st ->
-                            if (st.isProcessing) {
-                                st.copy(
-                                    processingState = CaptionProcessingState.Running(
-                                        progress = pct,
-                                        stage = stage,
-                                        sourceName = readyTarget.layerName
-                                    )
-                                )
-                            } else {
-                                st
-                            }
-                        }
+            val onProgressCallback: (Int, String) -> Unit = { pct, stage ->
+                _uiState.update { st ->
+                    if (st.isProcessing) {
+                        st.copy(
+                            processingState = CaptionProcessingState.Running(
+                                progress = pct,
+                                stage = stage,
+                                sourceName = readyTarget.layerName
+                            )
+                        )
+                    } else {
+                        st
                     }
-                )
+                }
+            }
+
+            val outcome = withContext(Dispatchers.IO) {
+                when (selectedModel) {
+                    CaptionModelChoice.AURORA_ASR_1M -> {
+                        auroraEngine.processLayerAudio(
+                            layerId = readyTarget.layerId,
+                            mediaUri = readyTarget.mediaUri,
+                            sourceName = readyTarget.layerName,
+                            onProgress = onProgressCallback
+                        )
+                    }
+                    CaptionModelChoice.WHISPER_SMALL -> {
+                        engine.processLayerAudio(
+                            layerId = readyTarget.layerId,
+                            mediaUri = readyTarget.mediaUri,
+                            sourceName = readyTarget.layerName,
+                            modelPath = whisperModelReady!!.filePath,
+                            onProgress = onProgressCallback
+                        )
+                    }
+                }
             }
 
             _uiState.update { st ->
@@ -353,6 +422,7 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
 
     fun cancelCaptioning() {
         engine.requestCancel()
+        auroraEngine.requestCancel()
         _uiState.update { st ->
             val running = st.processingState as? CaptionProcessingState.Running ?: return@update st
             st.copy(
@@ -492,10 +562,12 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
     override fun onCleared() {
         cancelImportFlag.set(true)
         engine.requestCancel()
+        auroraEngine.requestCancel()
         importJob?.cancel()
         captionJob?.cancel()
         videoExportJob?.cancel()
         engine.releaseModel()
+        auroraEngine.release()
         super.onCleared()
     }
 }

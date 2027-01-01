@@ -83,7 +83,13 @@
     <string name="tool_caption">Caption</string>
     <string name="caption_title">Caption</string>
     <string name="caption_offline_badge">Offline</string>
-    <string name="caption_model_section_title">Whisper Small Model</string>
+    <string name="caption_model_section_title">Speech Model</string>
+    <string name="caption_model_choice_aurora">AuroraASR-1M</string>
+    <string name="caption_model_choice_whisper">Whisper Small</string>
+    <string name="caption_aurora_badge_builtin">Built-in</string>
+    <string name="caption_aurora_subtitle">Conformer-CTC • English only • Offline</string>
+    <string name="caption_aurora_limitations">English speech only (does not translate Bengali or Hindi). Raw output is lowercase without punctuation.</string>
+    <string name="caption_aurora_policy">Extracts audio directly from the selected layer and runs offline English Conformer-CTC recognition (lowercase, no punctuation).</string>
     <string name="caption_import_model">Import Model</string>
     <string name="caption_replace_model">Replace Model</string>
     <string name="caption_model_missing_title">No model imported</string>

@@ -207,6 +207,7 @@ class MainActivity : ComponentActivity() {
                             onSelectAudioTab = { viewModel.openAudio() },
                             onSelectUpscaleTab = { viewModel.openUpscale() },
                             onBack = { viewModel.closeCaption() },
+                            onSelectModel = { captionViewModel.selectModel(it) },
                             onImportModelUri = { captionViewModel.importOrReplaceModel(it) },
                             onCancelModelImport = { captionViewModel.cancelModelImport() },
                             onStartCaptioning = { captionViewModel.startCaptioning() },
