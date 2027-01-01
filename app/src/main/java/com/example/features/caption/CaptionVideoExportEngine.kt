@@ -11,6 +11,8 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.net.Uri
@@ -34,24 +36,29 @@ import kotlin.coroutines.coroutineContext
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
  * Video-only HEVC (H.265) MP4 exporter for styled single-row captions.
  *
+ * Automatically matches the exact preview stage panel dimensions & aspect ratio (aligned to
+ * hardware HEVC codec requirements) and automatically chooses frame rate (24/30/60 FPS)
+ * from the caption transition speed — zero manual resolution or frame-rate selection needed.
+ *
  * Uses Android's built-in hardware-accelerated `MediaCodec` (`video/hevc`) + [EglSurfaceRenderer]
  * + `MediaMuxer` (`MUXER_OUTPUT_MPEG_4`) and publishes directly to the device Gallery via
  * `MediaStore` (`Movies/S5 Editor`) with zero storage permissions required.
- *
- * Renders the exact current Caption Style (uniform font scale, preview background color,
- * word-only highlight pill with radius/size, solid/gradient text, shadow/outer glow,
- * solid/gradient stroke, and selected custom/system font with script fallback) with ZERO animations.
  */
 object CaptionVideoExportEngine {
 
     private const val TIMEOUT_US = 10_000L
-    private const val REF_STAGE_WIDTH = 320f
-    private const val EXPORT_ASPECT_RATIO = 16f / 9f
+    private const val FALLBACK_STAGE_WIDTH_PX = 960
+    private const val FALLBACK_STAGE_HEIGHT_PX = 282
+    private const val FALLBACK_DENSITY = 3f
+    private const val STAGE_PADDING_H_DP = 10f
 
     suspend fun exportToGallery(
         context: Context,
@@ -59,13 +66,19 @@ object CaptionVideoExportEngine {
         isSample: Boolean,
         styleSettings: CaptionStyleSettings,
         selectedFont: ImportedCaptionFont? = null,
-        config: ExportConfig,
+        previewMetrics: CaptionPreviewStageMetrics = CaptionPreviewStageMetrics(),
         sourceName: String?,
         onProgress: (ExportState.Running) -> Unit
     ): ExportState = withContext(Dispatchers.IO) {
         val timeline = CaptionTimingEngine.buildTimeline(segments, isSampleOverride = isSample)
-        val (outWidth, outHeight) = config.resolution.resolveDimensions(EXPORT_ASPECT_RATIO)
-        val fps = config.frameRate.fps
+        val effectiveMetrics = normalizeMetrics(previewMetrics)
+        val preferredEncoderName = CodecCapabilityProbe.selectVideoEncoderName()
+        val encoderCaps = findHevcVideoCapabilities(preferredEncoderName)
+        val (outWidth, outHeight) = resolveOutputDimensions(effectiveMetrics, encoderCaps)
+        val fps = computeAutoFps(timeline, styleSettings)
+        val bitrateBps = computeAutoBitrateBps(outWidth, outHeight, fps)
+        val specSummary = "${outWidth}×${outHeight} • $fps FPS"
+
         val durationMs = timeline.totalDurationMs.coerceAtLeast(1_000L)
         val totalFrames = ((durationMs.toDouble() / 1_000.0) * fps.toDouble())
             .toInt()
@@ -92,14 +105,14 @@ object CaptionVideoExportEngine {
             onProgress(
                 ExportState.Running(
                     progress = 0.02f,
-                    stage = "Initializing HEVC encoder…",
+                    stage = "$specSummary • Initializing encoder…",
                     currentFrame = 0,
                     totalFrames = totalFrames,
                     audioEncoderUsed = "None"
                 )
             )
 
-            val created = createHevcEncoder(outWidth, outHeight, fps, config.videoBitrateBps)
+            val created = createHevcEncoder(preferredEncoderName, outWidth, outHeight, fps, bitrateBps)
             videoEncoder = created.codec
             val encoderName = created.encoderName
             val inputSurface = videoEncoder.createInputSurface()
@@ -113,6 +126,7 @@ object CaptionVideoExportEngine {
                 timeline = timeline,
                 styleSettings = styleSettings,
                 selectedFont = selectedFont,
+                previewMetrics = effectiveMetrics,
                 width = outWidth,
                 height = outHeight
             )
@@ -185,7 +199,7 @@ object CaptionVideoExportEngine {
                     onProgress(
                         ExportState.Running(
                             progress = progress,
-                            stage = "Encoding frame ${frameIdx + 1} / $totalFrames",
+                            stage = "$specSummary • Frame ${frameIdx + 1} / $totalFrames",
                             currentFrame = frameIdx + 1,
                             totalFrames = totalFrames,
                             videoEncoderUsed = encoderName,
@@ -250,13 +264,146 @@ object CaptionVideoExportEngine {
         val encoderName: String
     )
 
+    private fun normalizeMetrics(metrics: CaptionPreviewStageMetrics): CaptionPreviewStageMetrics {
+        return if (metrics.widthPx >= 16 && metrics.heightPx >= 16) {
+            CaptionPreviewStageMetrics(
+                widthPx = metrics.widthPx,
+                heightPx = metrics.heightPx,
+                density = metrics.density.coerceAtLeast(1f),
+                fontScale = metrics.fontScale.coerceAtLeast(0.5f)
+            )
+        } else {
+            CaptionPreviewStageMetrics(
+                widthPx = FALLBACK_STAGE_WIDTH_PX,
+                heightPx = FALLBACK_STAGE_HEIGHT_PX,
+                density = FALLBACK_DENSITY,
+                fontScale = 1f
+            )
+        }
+    }
+
+    private fun findHevcVideoCapabilities(preferredName: String?): MediaCodecInfo.VideoCapabilities? = runCatching {
+        val codecs = MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos
+        val info = codecs.firstOrNull {
+            it.isEncoder && preferredName != null && it.name.equals(preferredName, ignoreCase = true)
+        } ?: codecs.firstOrNull {
+            it.isEncoder && it.supportedTypes.any { t -> t.equals(ExportSpec.VIDEO_MIME_TYPE, ignoreCase = true) }
+        }
+        info?.getCapabilitiesForType(ExportSpec.VIDEO_MIME_TYPE)?.videoCapabilities
+    }.getOrNull()
+
+    /**
+     * Resolves video pixel dimensions directly from the measured preview panel while preserving
+     * its exact aspect ratio and honoring the hardware HEVC encoder's alignment & min/max limits.
+     */
+    internal fun resolveOutputDimensions(
+        metrics: CaptionPreviewStageMetrics,
+        caps: MediaCodecInfo.VideoCapabilities?
+    ): Pair<Int, Int> {
+        val baseW = metrics.widthPx.toFloat().coerceAtLeast(16f)
+        val baseH = metrics.heightPx.toFloat().coerceAtLeast(16f)
+        val wAlign = max(2, caps?.widthAlignment ?: 2).let { if (it % 2 == 0) it else it + 1 }
+        val hAlign = max(2, caps?.heightAlignment ?: 2).let { if (it % 2 == 0) it else it + 1 }
+        val minW = caps?.supportedWidths?.lower ?: 128
+        val minH = caps?.supportedHeights?.lower ?: 64
+        val maxW = caps?.supportedWidths?.upper ?: 3840
+        val maxH = caps?.supportedHeights?.upper ?: 2160
+
+        var scaleFactor = 1f
+        if (baseW < minW || baseH < minH) {
+            scaleFactor = max(minW / baseW, minH / baseH)
+        }
+        if (baseW * scaleFactor > maxW || baseH * scaleFactor > maxH) {
+            scaleFactor = min(maxW / baseW, maxH / baseH)
+        }
+
+        val alignedW = alignToMultiple(baseW * scaleFactor, wAlign).coerceIn(alignUp(minW, wAlign), alignDown(maxW, wAlign).coerceAtLeast(wAlign))
+        val alignedH = alignToMultiple(baseH * scaleFactor, hAlign).coerceIn(alignUp(minH, hAlign), alignDown(maxH, hAlign).coerceAtLeast(hAlign))
+
+        if (caps != null && !caps.isSizeSupported(alignedW, alignedH)) {
+            val safeW = alignUp(alignedW, max(16, wAlign)).coerceAtMost(alignDown(maxW, max(16, wAlign)))
+            val safeH = alignUp(alignedH, max(16, hAlign)).coerceAtMost(alignDown(maxH, max(16, hAlign)))
+            if (caps.isSizeSupported(safeW, safeH)) {
+                return safeW to safeH
+            }
+        }
+        return alignedW to alignedH
+    }
+
+    private fun alignToMultiple(value: Float, multiple: Int): Int {
+        val m = multiple.coerceAtLeast(2)
+        return ((value / m).roundToInt() * m).coerceAtLeast(m)
+    }
+
+    private fun alignUp(value: Int, multiple: Int): Int {
+        val m = multiple.coerceAtLeast(2)
+        return ((value + m - 1) / m) * m
+    }
+
+    private fun alignDown(value: Int, multiple: Int): Int {
+        val m = multiple.coerceAtLeast(2)
+        return (value / m) * m
+    }
+
+    /**
+     * Automatically selects 24, 30, or 60 FPS based on how rapidly caption cues/words change.
+     */
+    internal fun computeAutoFps(
+        timeline: CaptionTimeline,
+        styleSettings: CaptionStyleSettings
+    ): Int {
+        val transitionTimes = sortedSetOf<Long>()
+        val trackWords = styleSettings.rowView == CaptionRowViewMode.WORD || styleSettings.highlightEnabled
+        for (s in timeline.sentences) {
+            transitionTimes.add(s.startMs)
+            transitionTimes.add(s.endMs)
+            if (trackWords) {
+                for (w in s.words) {
+                    transitionTimes.add(w.startMs)
+                    transitionTimes.add(w.endMs)
+                }
+            }
+        }
+        val times = transitionTimes.toList()
+        if (times.size < 2) return 30
+
+        var minIntervalMs = Long.MAX_VALUE
+        for (i in 1 until times.size) {
+            val dt = times[i] - times[i - 1]
+            if (dt > 0L && dt < minIntervalMs) {
+                minIntervalMs = dt
+            }
+        }
+        val totalSec = (timeline.totalDurationMs / 1000.0).coerceAtLeast(1.0)
+        val eventsPerSec = (times.size - 1) / totalSec
+
+        return when {
+            minIntervalMs <= 140L || eventsPerSec >= 5.5 -> 60
+            minIntervalMs <= 320L || eventsPerSec >= 2.2 -> 30
+            else -> 24
+        }
+    }
+
+    /**
+     * Automatically chooses an optimal bitrate within the 7.5–25 Mbps range scaled to pixel rate.
+     */
+    private fun computeAutoBitrateBps(width: Int, height: Int, fps: Int): Int {
+        val pixelsPerSec = width.toDouble() * height.toDouble() * fps.toDouble()
+        val rawMbps = ((pixelsPerSec * 0.28) / 1_000_000.0).toFloat()
+        val clampedMbps = rawMbps.coerceIn(
+            ExportConfig.MIN_VIDEO_BITRATE_MBPS,
+            ExportConfig.MAX_VIDEO_BITRATE_MBPS
+        )
+        return (clampedMbps * 1_000_000f).roundToInt()
+    }
+
     private fun createHevcEncoder(
+        preferredName: String?,
         width: Int,
         height: Int,
         fps: Int,
         bitrateBps: Int
     ): CreatedEncoder {
-        val preferredName = CodecCapabilityProbe.selectVideoEncoderName()
         val strictFormat = MediaFormat.createVideoFormat(ExportSpec.VIDEO_MIME_TYPE, width, height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, ExportSpec.VIDEO_COLOR_FORMAT)
             setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps)
@@ -330,10 +477,18 @@ object CaptionVideoExportEngine {
         private val timeline: CaptionTimeline,
         private val styleSettings: CaptionStyleSettings,
         selectedFont: ImportedCaptionFont?,
+        previewMetrics: CaptionPreviewStageMetrics,
         private val width: Int,
         private val height: Int
     ) {
-        private val scale = width.toFloat() / REF_STAGE_WIDTH
+        // Match the preview panel's exact dp/sp coordinate system so text never looks wider or taller
+        private val stageScale = min(
+            width.toFloat() / previewMetrics.widthPx.toFloat(),
+            height.toFloat() / previewMetrics.heightPx.toFloat()
+        )
+        private val dpScale = previewMetrics.density * stageScale
+        private val spScale = previewMetrics.density * previewMetrics.fontScale * stageScale
+
         private val allCaptionText: String = timeline.sentences.joinToString(" ") { it.text }
         private val resolvedFont: ResolvedCaptionFont = CaptionFontManager.resolveCaptionFont(
             selectedFont = selectedFont,
@@ -374,28 +529,33 @@ object CaptionVideoExportEngine {
 
         private val bgColor = styleSettings.previewBackgroundColorArgb.toInt()
         private val isSentenceMode = styleSettings.rowView == CaptionRowViewMode.SENTENCE
+        private val stagePadH = STAGE_PADDING_H_DP * dpScale
         private val padH = if (isSentenceMode) {
-            styleSettings.highlightSizePercent.coerceIn(0, 100) * 0.14f * scale
+            styleSettings.highlightSizePercent.coerceIn(0, 100) * 0.14f * dpScale
         } else {
-            styleSettings.highlightSizePercent.coerceIn(0, 100) * 0.18f * scale
+            styleSettings.highlightSizePercent.coerceIn(0, 100) * 0.18f * dpScale
         }
         private val padV = if (isSentenceMode) {
-            styleSettings.highlightSizePercent.coerceIn(0, 100) * 0.08f * scale
+            styleSettings.highlightSizePercent.coerceIn(0, 100) * 0.08f * dpScale
         } else {
-            styleSettings.highlightSizePercent.coerceIn(0, 100) * 0.10f * scale
+            styleSettings.highlightSizePercent.coerceIn(0, 100) * 0.10f * dpScale
         }
         private val cornerRadius = if (isSentenceMode) {
-            styleSettings.highlightRadiusPercent.coerceIn(0, 100) * 0.24f * scale
+            styleSettings.highlightRadiusPercent.coerceIn(0, 100) * 0.24f * dpScale
         } else {
-            styleSettings.highlightRadiusPercent.coerceIn(0, 100) * 0.28f * scale
+            styleSettings.highlightRadiusPercent.coerceIn(0, 100) * 0.28f * dpScale
         }
-        private val wordGapPx = 6f * scale
+        private val wordGapPx = 6f * dpScale
         private val strokeWidthPx = if (styleSettings.strokeEnabled && styleSettings.strokeWidth > 0) {
-            styleSettings.strokeWidth * 0.42f * scale
+            styleSettings.strokeWidth * 0.42f * dpScale
         } else {
             0f
         }
-        private val outerSafePadH = if (styleSettings.highlightEnabled) padH + 10f * scale else 12f * scale
+        private val outerSafePadH = if (isSentenceMode) {
+            if (styleSettings.highlightEnabled) padH + 4f * dpScale else 4f * dpScale
+        } else {
+            if (styleSettings.highlightEnabled) padH + 6f * dpScale else 6f * dpScale
+        }
         private val uniformFontSizePx: Float = computeUniformFontSizePx()
         private val highlightRect = RectF()
 
@@ -411,14 +571,14 @@ object CaptionVideoExportEngine {
                 val opacity = styleSettings.shadowOpacityPercent.coerceIn(0, 100) / 100f
                 val alpha = (Color.alpha(baseColor) * opacity).toInt().coerceIn(0, 255)
                 val shadowColor = Color.argb(alpha, Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor))
-                val blur = (styleSettings.shadowBlurRadius * 0.6f * scale).coerceAtLeast(0.5f)
-                val ox = styleSettings.shadowOffsetX * 0.35f * scale
-                val oy = styleSettings.shadowOffsetY * 0.35f * scale
+                val blur = (styleSettings.shadowBlurRadius * 0.6f * dpScale).coerceAtLeast(0.5f)
+                val ox = styleSettings.shadowOffsetX * 0.35f * dpScale
+                val oy = styleSettings.shadowOffsetY * 0.35f * dpScale
                 shadowPaint.color = shadowColor
                 shadowPaint.setShadowLayer(blur, ox, oy, shadowColor)
 
                 if (styleSettings.shadowOuterGlowEnabled) {
-                    val glowBlur = (styleSettings.shadowBlurRadius.coerceAtLeast(6) * 1.15f * scale)
+                    val glowBlur = styleSettings.shadowBlurRadius.coerceAtLeast(6) * 1.15f * dpScale
                     glowPaint.color = shadowColor
                     glowPaint.setShadowLayer(glowBlur, 0f, 0f, shadowColor)
                 }
@@ -426,40 +586,49 @@ object CaptionVideoExportEngine {
         }
 
         private fun computeUniformFontSizePx(): Float {
-            val availableWidth = (width - outerSafePadH * 2f).coerceAtLeast(100f)
-            val strokeReserve = strokeWidthPx * 2f
+            val containerWidthPx = (width - stagePadH * 2f - outerSafePadH * 2f).coerceAtLeast(40f)
             return if (isSentenceMode) {
-                var minPx = 21f * scale
-                val floorPx = 8f * scale
+                val strokeReserve = if (styleSettings.strokeEnabled) {
+                    styleSettings.strokeWidth * 0.85f * dpScale
+                } else {
+                    0f
+                }
+                var minSp = 21f
+                val floorSp = 8f
                 for (sentence in timeline.sentences) {
                     if (sentence.words.isEmpty()) continue
                     val wordGaps = (sentence.words.size - 1).coerceAtLeast(0) * wordGapPx
-                    val target = (availableWidth - wordGaps - strokeReserve).coerceAtLeast(60f)
-                    while (minPx > floorPx) {
-                        measurePaint.textSize = minPx
+                    val target = (containerWidthPx - wordGaps - strokeReserve - 8f * dpScale).coerceAtLeast(40f)
+                    while (minSp > floorSp) {
+                        measurePaint.textSize = minSp * spScale
                         var totalW = 0f
                         for (w in sentence.words) {
                             totalW += measurePaint.measureText(w.text)
                         }
                         if (totalW <= target) break
-                        minPx -= 0.75f * scale
+                        minSp -= 1f
                     }
                 }
-                minPx.coerceAtLeast(floorPx)
+                minSp.coerceAtLeast(floorSp) * spScale
             } else {
-                var minPx = 28f * scale
-                val floorPx = 10f * scale
-                val target = (availableWidth - strokeReserve).coerceAtLeast(60f)
+                val strokeReserve = if (styleSettings.strokeEnabled) {
+                    styleSettings.strokeWidth * 0.9f * dpScale
+                } else {
+                    0f
+                }
+                val target = (containerWidthPx - strokeReserve - 8f * dpScale).coerceAtLeast(40f)
+                var minSp = 28f
+                val floorSp = 10f
                 for (sentence in timeline.sentences) {
                     for (word in sentence.words) {
-                        while (minPx > floorPx) {
-                            measurePaint.textSize = minPx
+                        while (minSp > floorSp) {
+                            measurePaint.textSize = minSp * spScale
                             if (measurePaint.measureText(word.text) <= target) break
-                            minPx -= 0.75f * scale
+                            minSp -= 1f
                         }
                     }
                 }
-                minPx.coerceAtLeast(floorPx)
+                minSp.coerceAtLeast(floorSp) * spScale
             }
         }
 

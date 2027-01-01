@@ -191,7 +191,7 @@ class MainActivity : ComponentActivity() {
                             onSelectFont = { captionViewModel.selectFont(it) },
                             onDeleteFont = { captionViewModel.deleteFont(it) },
                             onEditSegment = { index, text -> captionViewModel.updateSegmentText(index, text) },
-                            onUpdateVideoExportConfig = { captionViewModel.updateVideoExportConfig(it) },
+                            onPreviewStageMetricsChanged = { captionViewModel.updatePreviewStageMetrics(it) },
                             onStartVideoExport = { captionViewModel.startCaptionVideoExport() },
                             onCancelVideoExport = { captionViewModel.cancelCaptionVideoExport() },
                             onResetVideoExportState = { captionViewModel.resetCaptionVideoExportState() }

@@ -1,7 +1,6 @@
 package com.example.features.caption
 
 import android.net.Uri
-import com.example.core.export.ExportConfig
 import com.example.core.export.ExportState
 import com.example.core.model.LayerType
 import kotlinx.serialization.Serializable
@@ -203,13 +202,20 @@ sealed interface CaptionProcessingState {
     ) : CaptionProcessingState
 }
 
+data class CaptionPreviewStageMetrics(
+    val widthPx: Int = 0,
+    val heightPx: Int = 0,
+    val density: Float = 1f,
+    val fontScale: Float = 1f
+)
+
 data class CaptionUiState(
     val modelState: CaptionModelState = CaptionModelState.Checking,
     val processingState: CaptionProcessingState = CaptionProcessingState.Idle,
     val layerTarget: CaptionLayerTarget = CaptionLayerTarget.NoProject,
     val styleSettings: CaptionStyleSettings = CaptionStyleSettings(),
     val importedFonts: List<ImportedCaptionFont> = emptyList(),
-    val videoExportConfig: ExportConfig = ExportConfig(),
+    val previewStageMetrics: CaptionPreviewStageMetrics = CaptionPreviewStageMetrics(),
     val videoExportState: ExportState = ExportState.Idle,
     val statusMessage: String? = null,
     val engineAvailable: Boolean = true,

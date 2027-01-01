@@ -7,7 +7,6 @@ import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.core.export.ExportConfig
 import com.example.core.export.ExportState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -426,8 +425,12 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun updateVideoExportConfig(config: ExportConfig) {
-        _uiState.update { it.copy(videoExportConfig = config) }
+    fun updatePreviewStageMetrics(metrics: CaptionPreviewStageMetrics) {
+        if (metrics.widthPx <= 0 || metrics.heightPx <= 0) return
+        _uiState.update { cur ->
+            if (cur.previewStageMetrics == metrics) cur
+            else cur.copy(previewStageMetrics = metrics)
+        }
     }
 
     fun startCaptionVideoExport() {
@@ -456,7 +459,7 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
                     isSample = result.isSample,
                     styleSettings = state.styleSettings,
                     selectedFont = selectedFont,
-                    config = state.videoExportConfig,
+                    previewMetrics = state.previewStageMetrics,
                     sourceName = result.sourceName,
                     onProgress = { running ->
                         _uiState.update { cur -> cur.copy(videoExportState = running) }

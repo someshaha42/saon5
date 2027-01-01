@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -73,10 +74,12 @@ fun CaptionStylePreviewCard(
     styleSettings: CaptionStyleSettings,
     selectedFont: ImportedCaptionFont? = null,
     onUpdateStyleSettings: ((CaptionStyleSettings) -> CaptionStyleSettings) -> Unit,
+    onStageMetricsChanged: (CaptionPreviewStageMetrics) -> Unit = {},
     modifier: Modifier = Modifier,
     isSample: Boolean = false
 ) {
     val palette = LocalS5Palette.current
+    val density = LocalDensity.current
     val timeline = remember(segments, isSample) {
         CaptionTimingEngine.buildTimeline(segments, isSampleOverride = isSample)
     }
@@ -159,6 +162,18 @@ fun CaptionStylePreviewCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(94.dp)
+                .onSizeChanged { size ->
+                    if (size.width > 0 && size.height > 0) {
+                        onStageMetricsChanged(
+                            CaptionPreviewStageMetrics(
+                                widthPx = size.width,
+                                heightPx = size.height,
+                                density = density.density,
+                                fontScale = density.fontScale
+                            )
+                        )
+                    }
+                }
                 .clip(RoundedCornerShape(12.dp))
                 .background(Color(styleSettings.previewBackgroundColorArgb.toInt()))
                 .border(1.dp, palette.borderSubtle, RoundedCornerShape(12.dp))

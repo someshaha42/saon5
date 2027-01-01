@@ -55,7 +55,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
-import com.example.core.export.ExportConfig
 import com.example.core.export.ExportState
 import com.example.core.model.LayerType
 import com.example.ui.components.navyAmbientBackdrop
@@ -88,7 +87,7 @@ fun CaptionScreen(
     onSelectFont: (String?) -> Unit,
     onDeleteFont: (String) -> Unit,
     onEditSegment: (Int, String) -> Unit,
-    onUpdateVideoExportConfig: (ExportConfig) -> Unit,
+    onPreviewStageMetricsChanged: (CaptionPreviewStageMetrics) -> Unit,
     onStartVideoExport: () -> Unit,
     onCancelVideoExport: () -> Unit,
     onResetVideoExportState: () -> Unit
@@ -279,6 +278,7 @@ fun CaptionScreen(
                         styleSettings = state.styleSettings,
                         selectedFont = selectedFont,
                         onUpdateStyleSettings = onUpdateStyleSettings,
+                        onStageMetricsChanged = onPreviewStageMetricsChanged,
                         isSample = successResult?.isSample ?: true
                     )
                 }
@@ -310,8 +310,8 @@ fun CaptionScreen(
                                 )
                             },
                             onSaveVideoClick = {
-                                onResetVideoExportState()
                                 showExportDialog = true
+                                onStartVideoExport()
                             }
                         )
                     }
@@ -377,12 +377,12 @@ fun CaptionScreen(
 
     if (showExportDialog && successResult != null) {
         CaptionVideoExportDialog(
-            config = state.videoExportConfig,
             exportState = state.videoExportState,
-            durationMs = successResult.durationMs,
-            onUpdateConfig = onUpdateVideoExportConfig,
-            onStartExport = onStartVideoExport,
-            onCancelExport = onCancelVideoExport,
+            onRetryExport = onStartVideoExport,
+            onCancelExport = {
+                onCancelVideoExport()
+                showExportDialog = false
+            },
             onDismiss = {
                 if (state.videoExportState !is ExportState.Running) {
                     onResetVideoExportState()
