@@ -62,6 +62,7 @@ import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Slideshow
@@ -188,6 +189,7 @@ object AppIcons {
         val closedCaption: ImageVector = Icons.Rounded.ClosedCaption
         val download: ImageVector = Icons.Rounded.Download
         val copy: ImageVector = Icons.Rounded.ContentCopy
+        val save: ImageVector = Icons.Rounded.Save
         val verified: ImageVector = Icons.Rounded.VerifiedUser
         val modelChip: ImageVector = Icons.Rounded.Memory
     }

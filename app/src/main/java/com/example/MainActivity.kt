@@ -185,10 +185,13 @@ class MainActivity : ComponentActivity() {
                             onStartCaptioning = { captionViewModel.startCaptioning() },
                             onCancelCaptioning = { captionViewModel.cancelCaptioning() },
                             onSaveSrtUri = { captionViewModel.saveSrtToUri(it) },
-                            onCopySrt = { captionViewModel.copySrtToClipboard() },
                             onDismissStatusMessage = { captionViewModel.clearStatusMessage() },
                             onUpdateStyleSettings = { captionViewModel.updateStyleSettings(it) },
-                            onEditSegment = { index, text -> captionViewModel.updateSegmentText(index, text) }
+                            onEditSegment = { index, text -> captionViewModel.updateSegmentText(index, text) },
+                            onUpdateVideoExportConfig = { captionViewModel.updateVideoExportConfig(it) },
+                            onStartVideoExport = { captionViewModel.startCaptionVideoExport() },
+                            onCancelVideoExport = { captionViewModel.cancelCaptionVideoExport() },
+                            onResetVideoExportState = { captionViewModel.resetCaptionVideoExportState() }
                         )
                     }
                 }

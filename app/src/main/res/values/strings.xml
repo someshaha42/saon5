@@ -150,4 +150,9 @@
     <string name="caption_edit_text_label">Caption text</string>
     <string name="caption_edit_save">Save</string>
     <string name="cd_caption_edit_segment">Edit caption %1$d</string>
+    <string name="caption_save_video">Save</string>
+    <string name="caption_export_dialog_title">Save to Gallery</string>
+    <string name="caption_export_bitrate_label">Video Bitrate</string>
+    <string name="caption_export_codec_summary">HEVC (H.265) • MP4 • Gallery</string>
+    <string name="caption_export_save_gallery">Save</string>
 </resources>

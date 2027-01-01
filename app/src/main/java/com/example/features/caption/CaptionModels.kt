@@ -1,6 +1,8 @@
 package com.example.features.caption
 
 import android.net.Uri
+import com.example.core.export.ExportConfig
+import com.example.core.export.ExportState
 import com.example.core.model.LayerType
 import kotlinx.serialization.Serializable
 
@@ -198,6 +200,8 @@ data class CaptionUiState(
     val processingState: CaptionProcessingState = CaptionProcessingState.Idle,
     val layerTarget: CaptionLayerTarget = CaptionLayerTarget.NoProject,
     val styleSettings: CaptionStyleSettings = CaptionStyleSettings(),
+    val videoExportConfig: ExportConfig = ExportConfig(),
+    val videoExportState: ExportState = ExportState.Idle,
     val statusMessage: String? = null,
     val engineAvailable: Boolean = true,
     val engineInfo: String = "whisper.cpp 1.9.6 (CPU ARM64)",

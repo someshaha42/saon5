@@ -48,11 +48,15 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.core.export.ExportConfig
+import com.example.core.export.ExportState
 import com.example.core.model.LayerType
 import com.example.ui.components.navyAmbientBackdrop
 import com.example.ui.icons.AppIcons
@@ -78,10 +82,13 @@ fun CaptionScreen(
     onStartCaptioning: () -> Unit,
     onCancelCaptioning: () -> Unit,
     onSaveSrtUri: (android.net.Uri) -> Unit,
-    onCopySrt: () -> Unit,
     onDismissStatusMessage: () -> Unit,
     onUpdateStyleSettings: ((CaptionStyleSettings) -> CaptionStyleSettings) -> Unit,
-    onEditSegment: (Int, String) -> Unit
+    onEditSegment: (Int, String) -> Unit,
+    onUpdateVideoExportConfig: (ExportConfig) -> Unit,
+    onStartVideoExport: () -> Unit,
+    onCancelVideoExport: () -> Unit,
+    onResetVideoExportState: () -> Unit
 ) {
     val palette = LocalS5Palette.current
 
@@ -99,6 +106,7 @@ fun CaptionScreen(
 
     val successResult = (state.processingState as? CaptionProcessingState.Success)?.result
     var editingSegment by remember { mutableStateOf<CaptionSegment?>(null) }
+    var showExportDialog by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -275,7 +283,10 @@ fun CaptionScreen(
                                     )
                                 )
                             },
-                            onCopySrt = onCopySrt
+                            onSaveVideoClick = {
+                                onResetVideoExportState()
+                                showExportDialog = true
+                            }
                         )
                     }
 
@@ -335,6 +346,23 @@ fun CaptionScreen(
             onSave = { updatedText ->
                 onEditSegment(activeEditSegment.index, updatedText)
                 editingSegment = null
+            }
+        )
+    }
+
+    if (showExportDialog && successResult != null) {
+        CaptionVideoExportDialog(
+            config = state.videoExportConfig,
+            exportState = state.videoExportState,
+            durationMs = successResult.durationMs,
+            onUpdateConfig = onUpdateVideoExportConfig,
+            onStartExport = onStartVideoExport,
+            onCancelExport = onCancelVideoExport,
+            onDismiss = {
+                if (state.videoExportState !is ExportState.Running) {
+                    onResetVideoExportState()
+                    showExportDialog = false
+                }
             }
         )
     }
@@ -889,7 +917,7 @@ private fun SelectedLayerCaptionCard(
 private fun CaptionResultsHeaderCard(
     result: CaptionJobResult,
     onDownloadSrt: () -> Unit,
-    onCopySrt: () -> Unit
+    onSaveVideoClick: () -> Unit
 ) {
     val palette = LocalS5Palette.current
     val probPct = (result.languageProbability * 100f).roundToInt().coerceIn(0, 100)
@@ -946,12 +974,50 @@ private fun CaptionResultsHeaderCard(
         }
 
         if (result.srtContent.isNotBlank()) {
+            val srtContentDesc = stringResource(R.string.caption_download_srt)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Button(
+                // SRT icon + Download icon button
+                OutlinedButton(
                     onClick = onDownloadSrt,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .semantics { contentDescription = srtContentDesc }
+                        .testTag("caption_download_srt_button")
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .border(1.4.dp, palette.accentBlue, RoundedCornerShape(5.dp))
+                            .background(palette.accentBlueSurface)
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "SRT",
+                            color = palette.accentBlue,
+                            fontFamily = JetBrainsMonoFont,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            maxLines = 1
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Icon(
+                        imageVector = AppIcons.Caption.download,
+                        contentDescription = null,
+                        tint = palette.accentBlue,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                // Direct Save-to-Gallery button (opens 1080p/720p, 30/60 FPS, 7.5–25 Mbps dialog)
+                Button(
+                    onClick = onSaveVideoClick,
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = palette.accentBlue,
@@ -960,41 +1026,18 @@ private fun CaptionResultsHeaderCard(
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
-                        .testTag("caption_download_srt_button")
+                        .testTag("caption_save_video_button")
                 ) {
                     Icon(
-                        imageVector = AppIcons.Caption.download,
+                        imageVector = AppIcons.Caption.save,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = stringResource(R.string.caption_download_srt),
+                        text = stringResource(R.string.caption_save_video),
                         fontFamily = InterFont,
                         fontWeight = FontWeight.SemiBold,
-                        fontSize = 13.sp,
-                        maxLines = 1
-                    )
-                }
-
-                OutlinedButton(
-                    onClick = onCopySrt,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag("caption_copy_srt_button")
-                ) {
-                    Icon(
-                        imageVector = AppIcons.Caption.copy,
-                        contentDescription = null,
-                        modifier = Modifier.size(17.dp)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = stringResource(R.string.caption_copy_srt),
-                        fontFamily = InterFont,
-                        fontWeight = FontWeight.Medium,
                         fontSize = 13.sp,
                         maxLines = 1
                     )

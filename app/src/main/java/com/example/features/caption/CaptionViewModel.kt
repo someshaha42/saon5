@@ -7,6 +7,9 @@ import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.core.export.ExportConfig
+import com.example.core.export.ExportState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -47,6 +50,7 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
     private var importJob: Job? = null
     private var captionJob: Job? = null
     private var styleSaveJob: Job? = null
+    private var videoExportJob: Job? = null
     private val cancelImportFlag = AtomicBoolean(false)
 
     init {
@@ -352,6 +356,58 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun updateVideoExportConfig(config: ExportConfig) {
+        _uiState.update { it.copy(videoExportConfig = config) }
+    }
+
+    fun startCaptionVideoExport() {
+        val state = _uiState.value
+        val result = (state.processingState as? CaptionProcessingState.Success)?.result ?: return
+        if (state.videoExportState is ExportState.Running) return
+
+        videoExportJob?.cancel()
+        videoExportJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    videoExportState = ExportState.Running(
+                        progress = 0.01f,
+                        stage = "Preparing export…",
+                        audioEncoderUsed = "None"
+                    )
+                )
+            }
+            val finalState = try {
+                CaptionVideoExportEngine.exportToGallery(
+                    context = getApplication<Application>().applicationContext,
+                    segments = result.segments,
+                    isSample = result.isSample,
+                    styleSettings = state.styleSettings,
+                    config = state.videoExportConfig,
+                    sourceName = result.sourceName,
+                    onProgress = { running ->
+                        _uiState.update { cur -> cur.copy(videoExportState = running) }
+                    }
+                )
+            } catch (_: CancellationException) {
+                ExportState.Idle
+            } catch (t: Throwable) {
+                ExportState.Error(t.message ?: "Caption video export failed.")
+            }
+            _uiState.update { it.copy(videoExportState = finalState) }
+        }
+    }
+
+    fun cancelCaptionVideoExport() {
+        videoExportJob?.cancel()
+        videoExportJob = null
+        _uiState.update { it.copy(videoExportState = ExportState.Idle) }
+    }
+
+    fun resetCaptionVideoExportState() {
+        if (_uiState.value.videoExportState is ExportState.Running) return
+        _uiState.update { it.copy(videoExportState = ExportState.Idle) }
+    }
+
     fun clearStatusMessage() {
         _uiState.update { it.copy(statusMessage = null) }
     }
@@ -361,6 +417,7 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
         engine.requestCancel()
         importJob?.cancel()
         captionJob?.cancel()
+        videoExportJob?.cancel()
         engine.releaseModel()
         super.onCleared()
     }
