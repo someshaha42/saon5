@@ -6,7 +6,8 @@ import kotlin.math.roundToLong
 /**
  * Offline caption post-processor that:
  * 1. Splits raw Whisper segments into sentence cues before stripping punctuation.
- * 2. Detects context emojis per word (from symbols like `?` / `$` and word meanings like `lovely`).
+ * 2. Detects context emojis per word (from currency cues like `$` and word meanings like `lovely`).
+ *    Never uses punctuation-symbol emojis (no comma, full stop, question mark, exclamation, or hyphen emojis).
  * 3. Strips ALL punctuation and symbols (`,`, `.`, `।`, `-`, `?`, `!`, quotes, brackets, etc.)
  *    so displayed captions and SRT text never contain punctuation symbols.
  *
@@ -14,6 +15,10 @@ import kotlin.math.roundToLong
  * generation, regardless of whether the user's Emoji display toggle is currently ON or OFF.
  */
 object CaptionTextProcessor {
+
+    private val blockedSymbolEmojis: Set<String> = setOf(
+        "❓", "❔", "❗", "❕", "⁉", "⁉️", "‼", "‼️", "➖", "➕", "➗", "✖", "✖️", "🟰", "〰", "〰️"
+    )
 
     private val sentenceSplitRegex = Regex("(?<=[.!?।॥])\\s+")
     private val whitespaceRegex = Regex("\\s+")
@@ -189,9 +194,9 @@ object CaptionTextProcessor {
         "luck" to "🍀",
 
         // Communication, Ideas & Tech
-        "question" to "❓",
-        "questions" to "❓",
-        "ask" to "❓",
+        "question" to "🤔",
+        "questions" to "🤔",
+        "ask" to "🤔",
         "answer" to "💡",
         "idea" to "💡",
         "ideas" to "💡",
@@ -335,13 +340,13 @@ object CaptionTextProcessor {
 
     /**
      * Extracts clean symbol-free text AND word-level emojis from a raw sentence string.
-     * Detects `?` and currency symbols (`$`, `€`, `£`, `₹`, etc.) BEFORE stripping them.
+     * Detects currency symbols (`$`, `€`, `£`, `₹`, etc.) BEFORE stripping them.
+     * Never emits comma, full stop, question mark, exclamation, or hyphen symbol emojis.
      */
     fun extractCleanWordsAndEmojis(rawText: String): Pair<String, Map<Int, String>> {
         val trimmed = rawText.trim()
         if (trimmed.isEmpty()) return "" to emptyMap()
 
-        val hasQuestionMark = trimmed.contains('?')
         val rawTokens = trimmed
             .replace(wordSeparatorSymbols, " ")
             .split(whitespaceRegex)
@@ -352,7 +357,6 @@ object CaptionTextProcessor {
 
         for (rawToken in rawTokens) {
             val hasCurrencySymbol = currencyRegex.containsMatchIn(rawToken)
-            val tokenHasQuestion = rawToken.contains('?')
             val cleanWord = rawToken
                 .replace(nonWordSymbolRegex, "")
                 .trim()
@@ -362,25 +366,13 @@ object CaptionTextProcessor {
             cleanWords += cleanWord
 
             val lower = cleanWord.lowercase()
-            val emoji = when {
-                hasCurrencySymbol -> "💵"
-                tokenHasQuestion -> "❓"
-                else -> wordEmojiMap[lower]
-            }
-            if (emoji != null) {
-                emojiMap[wordIndex] = emoji
+            val candidate = if (hasCurrencySymbol) "💵" else wordEmojiMap[lower]
+            if (candidate != null && candidate !in blockedSymbolEmojis) {
+                emojiMap[wordIndex] = candidate
             }
         }
 
         if (cleanWords.isEmpty()) return "" to emptyMap()
-
-        // If the sentence had a '?' not directly attached to a word token (e.g. "how are you ?"),
-        // attach ❓ to the last word of that question sentence.
-        if (hasQuestionMark && !emojiMap.values.contains("❓")) {
-            val lastIdx = cleanWords.lastIndex
-            emojiMap.putIfAbsent(lastIdx, "❓")
-        }
-
         return cleanWords.joinToString(" ") to emojiMap
     }
 
