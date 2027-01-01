@@ -186,7 +186,11 @@ class MainActivity : ComponentActivity() {
                             onCancelCaptioning = { captionViewModel.cancelCaptioning() },
                             onSaveSrtUri = { captionViewModel.saveSrtToUri(it) },
                             onCopySrt = { captionViewModel.copySrtToClipboard() },
-                            onDismissStatusMessage = { captionViewModel.clearStatusMessage() }
+                            onDismissStatusMessage = { captionViewModel.clearStatusMessage() },
+                            onUpdateRowView = { captionViewModel.updateRowView(it) },
+                            onUpdateHighlightMode = { captionViewModel.updateHighlightMode(it) },
+                            onUpdateHighlightColor = { captionViewModel.updateHighlightColor(it) },
+                            onUpdateAnimationMode = { captionViewModel.updateAnimationMode(it) }
                         )
                     }
                 }

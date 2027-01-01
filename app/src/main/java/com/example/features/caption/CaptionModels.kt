@@ -9,8 +9,36 @@ object WhisperModelSpec {
     const val MODEL_DIR_NAME = "whisper"
     const val MODEL_META_FILE_NAME = "model_meta.json"
     const val TEMP_IMPORT_FILE_NAME = "ggml-small.bin.importing"
+    const val STYLE_SETTINGS_FILE_NAME = "caption_style.json"
     const val TARGET_SAMPLE_RATE = 16_000
 }
+
+@Serializable
+enum class CaptionRowViewMode {
+    SENTENCE,
+    WORD
+}
+
+@Serializable
+enum class CaptionHighlightMode {
+    SENTENCE,
+    WORD,
+    LETTER
+}
+
+@Serializable
+enum class CaptionAnimationMode {
+    SIMPLE,
+    SPAN
+}
+
+@Serializable
+data class CaptionStyleSettings(
+    val rowView: CaptionRowViewMode = CaptionRowViewMode.SENTENCE,
+    val highlightMode: CaptionHighlightMode = CaptionHighlightMode.WORD,
+    val highlightColorArgb: Long = 0xFFD6FF1AL,
+    val animationMode: CaptionAnimationMode = CaptionAnimationMode.SIMPLE
+)
 
 @Serializable
 data class ImportedModelMetadata(
@@ -117,6 +145,7 @@ data class CaptionUiState(
     val modelState: CaptionModelState = CaptionModelState.Checking,
     val processingState: CaptionProcessingState = CaptionProcessingState.Idle,
     val layerTarget: CaptionLayerTarget = CaptionLayerTarget.NoProject,
+    val styleSettings: CaptionStyleSettings = CaptionStyleSettings(),
     val statusMessage: String? = null,
     val engineAvailable: Boolean = true,
     val engineInfo: String = "whisper.cpp 1.9.6 (CPU ARM64)",

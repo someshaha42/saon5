@@ -72,7 +72,11 @@ fun CaptionScreen(
     onCancelCaptioning: () -> Unit,
     onSaveSrtUri: (android.net.Uri) -> Unit,
     onCopySrt: () -> Unit,
-    onDismissStatusMessage: () -> Unit
+    onDismissStatusMessage: () -> Unit,
+    onUpdateRowView: (CaptionRowViewMode) -> Unit,
+    onUpdateHighlightMode: (CaptionHighlightMode) -> Unit,
+    onUpdateHighlightColor: (Long) -> Unit,
+    onUpdateAnimationMode: (CaptionAnimationMode) -> Unit
 ) {
     val palette = LocalS5Palette.current
 
@@ -231,6 +235,25 @@ fun CaptionScreen(
                         },
                         onStartClick = onStartCaptioning,
                         onCancelClick = onCancelCaptioning
+                    )
+                }
+
+                // Card 3: Strict Single-Row Live Animated Preview
+                item(key = "style_preview_card") {
+                    CaptionStylePreviewCard(
+                        segments = successResult?.segments.orEmpty(),
+                        styleSettings = state.styleSettings
+                    )
+                }
+
+                // Card 4: Row View, Highlight + Color Panel, and Animation Controls
+                item(key = "style_controls_card") {
+                    CaptionStyleControlsCard(
+                        styleSettings = state.styleSettings,
+                        onSelectRowView = onUpdateRowView,
+                        onSelectHighlightMode = onUpdateHighlightMode,
+                        onHighlightColorChange = onUpdateHighlightColor,
+                        onSelectAnimationMode = onUpdateAnimationMode
                     )
                 }
 

@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -31,12 +33,72 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
     )
     val uiState: StateFlow<CaptionUiState> = _uiState.asStateFlow()
 
+    private val styleJson = Json { ignoreUnknownKeys = true }
+    private val styleSettingsFile: File
+        get() = File(
+            File(getApplication<Application>().filesDir, WhisperModelSpec.MODEL_DIR_NAME),
+            WhisperModelSpec.STYLE_SETTINGS_FILE_NAME
+        )
+
     private var importJob: Job? = null
     private var captionJob: Job? = null
     private val cancelImportFlag = AtomicBoolean(false)
 
     init {
         refreshModelState()
+        loadStyleSettings()
+    }
+
+    private fun loadStyleSettings() {
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                runCatching {
+                    val file = styleSettingsFile
+                    if (file.isFile) {
+                        styleJson.decodeFromString<CaptionStyleSettings>(file.readText(Charsets.UTF_8))
+                    } else {
+                        null
+                    }
+                }.getOrNull()
+            }
+            if (loaded != null) {
+                _uiState.update { it.copy(styleSettings = loaded) }
+            }
+        }
+    }
+
+    private fun persistStyleSettings(settings: CaptionStyleSettings) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val file = styleSettingsFile
+                file.parentFile?.mkdirs()
+                file.writeText(styleJson.encodeToString(CaptionStyleSettings.serializer(), settings), Charsets.UTF_8)
+            }
+        }
+    }
+
+    fun updateRowView(mode: CaptionRowViewMode) {
+        val updated = _uiState.value.styleSettings.copy(rowView = mode)
+        _uiState.update { it.copy(styleSettings = updated) }
+        persistStyleSettings(updated)
+    }
+
+    fun updateHighlightMode(mode: CaptionHighlightMode) {
+        val updated = _uiState.value.styleSettings.copy(highlightMode = mode)
+        _uiState.update { it.copy(styleSettings = updated) }
+        persistStyleSettings(updated)
+    }
+
+    fun updateHighlightColor(colorArgb: Long) {
+        val updated = _uiState.value.styleSettings.copy(highlightColorArgb = colorArgb)
+        _uiState.update { it.copy(styleSettings = updated) }
+        persistStyleSettings(updated)
+    }
+
+    fun updateAnimationMode(mode: CaptionAnimationMode) {
+        val updated = _uiState.value.styleSettings.copy(animationMode = mode)
+        _uiState.update { it.copy(styleSettings = updated) }
+        persistStyleSettings(updated)
     }
 
     fun refreshModelState() {
