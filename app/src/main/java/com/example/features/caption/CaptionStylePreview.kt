@@ -163,6 +163,7 @@ fun CaptionStylePreviewCard(
             contentAlignment = Alignment.Center
         ) {
             SingleRowStaticCaption(
+                timeline = timeline,
                 frame = frame,
                 styleSettings = styleSettings
             )
@@ -251,32 +252,169 @@ fun CaptionStylePreviewCard(
 
 @Composable
 private fun SingleRowStaticCaption(
+    timeline: CaptionTimeline,
     frame: ActiveCaptionFrame,
     styleSettings: CaptionStyleSettings
 ) {
+    val textMeasurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+
     when (styleSettings.rowView) {
         CaptionRowViewMode.SENTENCE -> {
-            val sentence = frame.sentence
-            if (sentence == null) {
-                Spacer(Modifier.height(28.dp))
-            } else {
-                SingleRowSentenceRenderer(
-                    sentence = sentence,
-                    activeWordIndex = frame.activeWordIndex,
-                    styleSettings = styleSettings
-                )
+            val padH = (styleSettings.highlightSizePercent.coerceIn(0, 100) * 0.14f).dp
+            val padV = (styleSettings.highlightSizePercent.coerceIn(0, 100) * 0.08f).dp
+            val wordGapDp = 6.dp
+            val emojiGapDp = 3.dp
+            val outerSafePadH = if (styleSettings.highlightEnabled) padH + 4.dp else 4.dp
+            val outerSafePadV = if (styleSettings.highlightEnabled) padV + 2.dp else 2.dp
+
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = outerSafePadH, vertical = outerSafePadV),
+                contentAlignment = Alignment.Center
+            ) {
+                // Compute ONE uniform font size across ALL sentences in the timeline so every
+                // caption cue renders at the exact same scale/level.
+                val uniformFontSize = remember(
+                    timeline.sentences,
+                    maxWidth,
+                    styleSettings.emojiEnabled,
+                    styleSettings.strokeEnabled,
+                    styleSettings.strokeWidth,
+                    density
+                ) {
+                    val containerWidthPx = with(density) { maxWidth.toPx() }
+                    val strokeReservePx = with(density) {
+                        if (styleSettings.strokeEnabled) (styleSettings.strokeWidth * 0.85f).dp.toPx() else 0f
+                    }
+                    var minSpAcrossAll = 21f
+                    for (s in timeline.sentences) {
+                        val lineText = s.words.joinToString(" ") { w ->
+                            if (styleSettings.emojiEnabled && w.emoji != null) "${w.text} ${w.emoji}" else w.text
+                        }
+                        if (lineText.isEmpty()) continue
+                        val spacingReservePx = with(density) {
+                            val wordGaps = (s.words.size - 1).coerceAtLeast(0) * wordGapDp.toPx()
+                            val emojiGaps = if (styleSettings.emojiEnabled) {
+                                s.words.count { it.emoji != null } * emojiGapDp.toPx()
+                            } else {
+                                0f
+                            }
+                            wordGaps + emojiGaps + strokeReservePx + 8.dp.toPx()
+                        }
+                        val availableWidthPx = (containerWidthPx - spacingReservePx).coerceAtLeast(40f)
+                        val fitSp = computeSingleRowFontSize(
+                            text = lineText,
+                            maxWidthPx = availableWidthPx,
+                            measureTextWidth = { candidateSp ->
+                                textMeasurer.measure(
+                                    text = AnnotatedString(lineText),
+                                    style = TextStyle(
+                                        fontFamily = InterFont,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = candidateSp
+                                    ),
+                                    maxLines = 1,
+                                    softWrap = false
+                                ).size.width.toFloat()
+                            },
+                            maxSp = minSpAcrossAll,
+                            minSp = 8f
+                        ).value
+                        if (fitSp < minSpAcrossAll) {
+                            minSpAcrossAll = fitSp
+                        }
+                    }
+                    minSpAcrossAll.sp
+                }
+
+                val sentence = frame.sentence
+                if (sentence == null) {
+                    Spacer(Modifier.height(28.dp))
+                } else {
+                    SingleRowSentenceRenderer(
+                        sentence = sentence,
+                        activeWordIndex = frame.activeWordIndex,
+                        fontSize = uniformFontSize,
+                        styleSettings = styleSettings,
+                        wordGapDp = wordGapDp,
+                        emojiGapDp = emojiGapDp
+                    )
+                }
             }
         }
 
         CaptionRowViewMode.WORD -> {
-            val word = if (frame.sentence != null) frame.word else null
-            if (word == null) {
-                Spacer(Modifier.height(28.dp))
-            } else {
-                SingleRowWordRenderer(
-                    word = word,
-                    styleSettings = styleSettings
-                )
+            val padH = (styleSettings.highlightSizePercent.coerceIn(0, 100) * 0.18f).dp
+            val padV = (styleSettings.highlightSizePercent.coerceIn(0, 100) * 0.10f).dp
+            val outerSafePadH = if (styleSettings.highlightEnabled) padH + 6.dp else 6.dp
+            val outerSafePadV = if (styleSettings.highlightEnabled) padV + 2.dp else 2.dp
+
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = outerSafePadH, vertical = outerSafePadV),
+                contentAlignment = Alignment.Center
+            ) {
+                // Compute ONE uniform font size across ALL words in the timeline so short and
+                // long words always share the exact same scale/level.
+                val uniformFontSize = remember(
+                    timeline.sentences,
+                    maxWidth,
+                    styleSettings.emojiEnabled,
+                    styleSettings.strokeEnabled,
+                    styleSettings.strokeWidth,
+                    density
+                ) {
+                    val strokeReservePx = with(density) {
+                        if (styleSettings.strokeEnabled) (styleSettings.strokeWidth * 0.9f).dp.toPx() else 0f
+                    }
+                    val availableWidthPx = with(density) {
+                        maxWidth.toPx() - strokeReservePx - 8.dp.toPx()
+                    }.coerceAtLeast(40f)
+                    var minSpAcrossAll = 28f
+                    for (s in timeline.sentences) {
+                        for (w in s.words) {
+                            val showEmoji = styleSettings.emojiEnabled && w.emoji != null
+                            val measureText = if (showEmoji) "${w.text} ${w.emoji}" else w.text
+                            if (measureText.isEmpty()) continue
+                            val fitSp = computeSingleRowFontSize(
+                                text = measureText,
+                                maxWidthPx = availableWidthPx,
+                                measureTextWidth = { candidateSp ->
+                                    textMeasurer.measure(
+                                        text = AnnotatedString(measureText),
+                                        style = TextStyle(
+                                            fontFamily = InterFont,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = candidateSp
+                                        ),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    ).size.width.toFloat()
+                                },
+                                maxSp = minSpAcrossAll,
+                                minSp = 10f
+                            ).value
+                            if (fitSp < minSpAcrossAll) {
+                                minSpAcrossAll = fitSp
+                            }
+                        }
+                    }
+                    minSpAcrossAll.sp
+                }
+
+                val word = if (frame.sentence != null) frame.word else null
+                if (word == null) {
+                    Spacer(Modifier.height(28.dp))
+                } else {
+                    SingleRowWordRenderer(
+                        word = word,
+                        fontSize = uniformFontSize,
+                        styleSettings = styleSettings
+                    )
+                }
             }
         }
     }
@@ -286,10 +424,11 @@ private fun SingleRowStaticCaption(
 private fun SingleRowSentenceRenderer(
     sentence: TimedSentence,
     activeWordIndex: Int,
-    styleSettings: CaptionStyleSettings
+    fontSize: TextUnit,
+    styleSettings: CaptionStyleSettings,
+    wordGapDp: Dp,
+    emojiGapDp: Dp
 ) {
-    val textMeasurer = rememberTextMeasurer()
-    val density = LocalDensity.current
     val highlightColor = remember(styleSettings.highlightColorArgb) {
         Color(styleSettings.highlightColorArgb.toInt())
     }
@@ -297,99 +436,42 @@ private fun SingleRowSentenceRenderer(
     val padH = (styleSettings.highlightSizePercent.coerceIn(0, 100) * 0.14f).dp
     val padV = (styleSettings.highlightSizePercent.coerceIn(0, 100) * 0.08f).dp
 
-    val wordGapDp = 6.dp
-    val emojiGapDp = 3.dp
-    val outerSafePadH = if (styleSettings.highlightEnabled) padH + 4.dp else 4.dp
-    val outerSafePadV = if (styleSettings.highlightEnabled) padV + 2.dp else 2.dp
-
-    val displayLineText = remember(sentence.words, styleSettings.emojiEnabled) {
-        sentence.words.joinToString(" ") { w ->
-            if (styleSettings.emojiEnabled && w.emoji != null) "${w.text} ${w.emoji}" else w.text
-        }
-    }
-
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = outerSafePadH, vertical = outerSafePadV),
-        contentAlignment = Alignment.Center
+    // Completely stationary, centered single-row sentence with uniform scale across all cues.
+    // Zero horizontalScroll so first and last word highlight borders are NEVER clipped!
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(wordGapDp, Alignment.CenterHorizontally)
     ) {
-        val spacingReservePx = with(density) {
-            val wordGaps = (sentence.words.size - 1).coerceAtLeast(0) * wordGapDp.toPx()
-            val emojiGaps = if (styleSettings.emojiEnabled) {
-                sentence.words.count { it.emoji != null } * emojiGapDp.toPx()
-            } else {
-                0f
-            }
-            // Extra stroke width cushion so stroke/highlight never touch container edge
-            val strokeReserve = if (styleSettings.strokeEnabled) {
-                (styleSettings.strokeWidth * 0.85f).dp.toPx()
-            } else {
-                0f
-            }
-            wordGaps + emojiGaps + strokeReserve + 8.dp.toPx()
-        }
-        val availableWidthPx = with(density) { maxWidth.toPx() - spacingReservePx }.coerceAtLeast(40f)
-
-        // Auto-fit the ENTIRE current sentence cleanly into a single stationary row (NO scrolling/marquee).
-        val fittedFontSize = remember(displayLineText, availableWidthPx) {
-            computeSingleRowFontSize(
-                text = displayLineText,
-                maxWidthPx = availableWidthPx,
-                measureTextWidth = { candidateSp ->
-                    textMeasurer.measure(
-                        text = AnnotatedString(displayLineText),
-                        style = TextStyle(
-                            fontFamily = InterFont,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = candidateSp
-                        ),
+        sentence.words.forEach { word ->
+            val isWordActive = word.wordIndex == activeWordIndex
+            val showEmoji = styleSettings.emojiEnabled && word.emoji != null
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(emojiGapDp)
+            ) {
+                Box(
+                    modifier = Modifier.staticHighlightBackground(
+                        visible = styleSettings.highlightEnabled && isWordActive,
+                        color = highlightColor,
+                        cornerRadius = cornerRadius,
+                        padH = padH,
+                        padV = padV
+                    ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    StyledCaptionText(
+                        text = word.text,
+                        fontSize = fontSize,
+                        styleSettings = styleSettings
+                    )
+                }
+                if (showEmoji) {
+                    Text(
+                        text = word.emoji.orEmpty(),
+                        fontSize = (fontSize.value * 0.92f).sp,
                         maxLines = 1,
                         softWrap = false
-                    ).size.width.toFloat()
-                },
-                maxSp = 21f,
-                minSp = 8f
-            )
-        }
-
-        // Completely stationary, centered single-row sentence (cue 1 -> clear -> cue 2 -> clear -> cue 3).
-        // Zero horizontalScroll so first and last word highlight borders are NEVER clipped!
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(wordGapDp, Alignment.CenterHorizontally)
-        ) {
-            sentence.words.forEach { word ->
-                val isWordActive = word.wordIndex == activeWordIndex
-                val showEmoji = styleSettings.emojiEnabled && word.emoji != null
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(emojiGapDp)
-                ) {
-                    Box(
-                        modifier = Modifier.staticHighlightBackground(
-                            visible = styleSettings.highlightEnabled && isWordActive,
-                            color = highlightColor,
-                            cornerRadius = cornerRadius,
-                            padH = padH,
-                            padV = padV
-                        ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        StyledCaptionText(
-                            text = word.text,
-                            fontSize = fittedFontSize,
-                            styleSettings = styleSettings
-                        )
-                    }
-                    if (showEmoji) {
-                        Text(
-                            text = word.emoji.orEmpty(),
-                            fontSize = (fittedFontSize.value * 0.92f).sp,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
+                    )
                 }
             }
         }
@@ -399,10 +481,9 @@ private fun SingleRowSentenceRenderer(
 @Composable
 private fun SingleRowWordRenderer(
     word: TimedWord,
+    fontSize: TextUnit,
     styleSettings: CaptionStyleSettings
 ) {
-    val textMeasurer = rememberTextMeasurer()
-    val density = LocalDensity.current
     val highlightColor = remember(styleSettings.highlightColorArgb) {
         Color(styleSettings.highlightColorArgb.toInt())
     }
@@ -410,69 +491,34 @@ private fun SingleRowWordRenderer(
     val padH = (styleSettings.highlightSizePercent.coerceIn(0, 100) * 0.18f).dp
     val padV = (styleSettings.highlightSizePercent.coerceIn(0, 100) * 0.10f).dp
     val showEmoji = styleSettings.emojiEnabled && word.emoji != null
-    val measureText = if (showEmoji) "${word.text} ${word.emoji}" else word.text
-    val outerSafePadH = if (styleSettings.highlightEnabled) padH + 6.dp else 6.dp
-    val outerSafePadV = if (styleSettings.highlightEnabled) padV + 2.dp else 2.dp
 
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = outerSafePadH, vertical = outerSafePadV),
-        contentAlignment = Alignment.Center
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
     ) {
-        val strokeReservePx = with(density) {
-            if (styleSettings.strokeEnabled) (styleSettings.strokeWidth * 0.9f).dp.toPx() else 0f
-        }
-        val availableWidthPx = with(density) { maxWidth.toPx() - strokeReservePx - 8.dp.toPx() }.coerceAtLeast(40f)
-        val fittedFontSize = remember(measureText, availableWidthPx) {
-            computeSingleRowFontSize(
-                text = measureText,
-                maxWidthPx = availableWidthPx,
-                measureTextWidth = { candidateSp ->
-                    textMeasurer.measure(
-                        text = AnnotatedString(measureText),
-                        style = TextStyle(
-                            fontFamily = InterFont,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = candidateSp
-                        ),
-                        maxLines = 1,
-                        softWrap = false
-                    ).size.width.toFloat()
-                },
-                maxSp = 28f,
-                minSp = 10f
+        Box(
+            modifier = Modifier.staticHighlightBackground(
+                visible = styleSettings.highlightEnabled,
+                color = highlightColor,
+                cornerRadius = cornerRadius,
+                padH = padH,
+                padV = padV
+            ),
+            contentAlignment = Alignment.Center
+        ) {
+            StyledCaptionText(
+                text = word.text,
+                fontSize = fontSize,
+                styleSettings = styleSettings
             )
         }
-
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
-        ) {
-            Box(
-                modifier = Modifier.staticHighlightBackground(
-                    visible = styleSettings.highlightEnabled,
-                    color = highlightColor,
-                    cornerRadius = cornerRadius,
-                    padH = padH,
-                    padV = padV
-                ),
-                contentAlignment = Alignment.Center
-            ) {
-                StyledCaptionText(
-                    text = word.text,
-                    fontSize = fittedFontSize,
-                    styleSettings = styleSettings
-                )
-            }
-            if (showEmoji) {
-                Text(
-                    text = word.emoji.orEmpty(),
-                    fontSize = (fittedFontSize.value * 0.92f).sp,
-                    maxLines = 1,
-                    softWrap = false
-                )
-            }
+        if (showEmoji) {
+            Text(
+                text = word.emoji.orEmpty(),
+                fontSize = (fontSize.value * 0.92f).sp,
+                maxLines = 1,
+                softWrap = false
+            )
         }
     }
 }
