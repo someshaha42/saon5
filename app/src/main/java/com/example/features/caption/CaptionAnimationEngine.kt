@@ -21,7 +21,7 @@ data class CaptionAnimWordState(
     val unrevealedAlpha: Float = 0f,
     /** Whether to draw this word in the user's highlight color (e.g. COLOR_GLOW, KARAOKE_SWEEP). */
     val useHighlightColor: Boolean = false,
-    /** Subtle glow alpha (0f..1f) rendered behind the active word (COLOR_GLOW / SLIDING_BOX). */
+    /** Subtle glow alpha (0f..1f) rendered behind the active word (COLOR_GLOW / SLIDING_BOX / ZOOM_BOX). */
     val glowAlpha: Float = 0f,
     /** Scale factor applied to this word's individual highlight box (ZOOM_BOX). */
     val highlightBoxScale: Float = 1f,
@@ -42,12 +42,34 @@ data class CaptionAnimSentenceState(
     val boxToWordIndex: Int = -1,
     /** For SLIDING_BOX: eased interpolation factor (0f..1f) from `boxFrom` -> `boxTo`. */
     val boxSlideProgress: Float = 1f,
+    /** For SLIDING_BOX: soft glow halo alpha (0f..1f) around the gliding pill. */
+    val boxGlowAlpha: Float = 0f,
     /** True when the animation draws a continuous sliding pill behind the row. */
     val hasSlidingBox: Boolean = false,
     /** True when a single-word pop animation should override sentence row to focus the active word. */
     val focusSingleWord: Boolean = false,
     val wordStates: List<CaptionAnimWordState> = emptyList()
 )
+
+/**
+ * Declares which visual controllers belong to a given [CaptionAnimationStyle] so the Motion tab
+ * displays ONLY the relevant color pickers, toggles, and sliders for the selected animation.
+ */
+data class CaptionAnimationCapabilities(
+    val showTextColor: Boolean = false,
+    val showHighlightBox: Boolean = false,
+    val showActiveTintColor: Boolean = false,
+    val isKaraokeTint: Boolean = false,
+    val showGlow: Boolean = false,
+    val showDimOpacity: Boolean = false,
+    val showStroke: Boolean = false,
+    val showShadow: Boolean = false,
+    val showShadowOffsetY: Boolean = false
+) {
+    val hasAnyControls: Boolean
+        get() = showTextColor || showHighlightBox || showActiveTintColor ||
+            showGlow || showDimOpacity || showStroke || showShadow
+}
 
 object CaptionAnimationEngine {
 
@@ -59,6 +81,297 @@ object CaptionAnimationEngine {
     private const val CLEAN_RISE_DURATION_MS = 220f
     private const val ZOOM_BOX_ENTRY_MS = 240f
     private const val COLOR_GLOW_PULSE_MS = 260f
+
+    fun capabilitiesFor(style: CaptionAnimationStyle): CaptionAnimationCapabilities = when (style) {
+        CaptionAnimationStyle.NONE -> CaptionAnimationCapabilities()
+
+        CaptionAnimationStyle.TYPEWRITER -> CaptionAnimationCapabilities(
+            showTextColor = true,
+            showShadow = true,
+            showShadowOffsetY = true
+        )
+
+        CaptionAnimationStyle.WORD_BUILD -> CaptionAnimationCapabilities(
+            showTextColor = true,
+            showStroke = true,
+            showShadow = true
+        )
+
+        CaptionAnimationStyle.SPOTLIGHT_DIM -> CaptionAnimationCapabilities(
+            showTextColor = true,
+            showDimOpacity = true,
+            showStroke = true,
+            showShadow = true
+        )
+
+        CaptionAnimationStyle.WORD_POP -> CaptionAnimationCapabilities(
+            showTextColor = true,
+            showStroke = true,
+            showShadow = true
+        )
+
+        CaptionAnimationStyle.SLIDING_BOX -> CaptionAnimationCapabilities(
+            showHighlightBox = true,
+            showGlow = true,
+            showTextColor = true,
+            showShadow = true
+        )
+
+        CaptionAnimationStyle.FADE -> CaptionAnimationCapabilities(
+            showTextColor = true,
+            showShadow = true,
+            showShadowOffsetY = true
+        )
+
+        CaptionAnimationStyle.KARAOKE_SWEEP -> CaptionAnimationCapabilities(
+            showActiveTintColor = true,
+            isKaraokeTint = true,
+            showDimOpacity = true,
+            showShadow = true
+        )
+
+        CaptionAnimationStyle.CLEAN_RISE -> CaptionAnimationCapabilities(
+            showTextColor = true,
+            showStroke = true,
+            showShadow = true
+        )
+
+        CaptionAnimationStyle.COLOR_GLOW -> CaptionAnimationCapabilities(
+            showActiveTintColor = true,
+            isKaraokeTint = false,
+            showGlow = true,
+            showTextColor = true,
+            showShadow = true
+        )
+
+        CaptionAnimationStyle.ZOOM_BOX -> CaptionAnimationCapabilities(
+            showHighlightBox = true,
+            showGlow = true,
+            showTextColor = true,
+            showStroke = true,
+            showShadow = true
+        )
+    }
+
+    /**
+     * Applies each reference video's complete authentic visual styling (text color, shadow,
+     * border/stroke, highlight pill color/radius/size, glow, and dim opacity) along with its
+     * motion style.
+     */
+    fun applyAnimationPreset(
+        style: CaptionAnimationStyle,
+        current: CaptionStyleSettings
+    ): CaptionStyleSettings = when (style) {
+        CaptionAnimationStyle.NONE -> current.copy(animationStyle = CaptionAnimationStyle.NONE)
+
+        // Video 1 (WA0012): Bold crisp white text + rich dark drop shadow, no box, no heavy stroke
+        CaptionAnimationStyle.TYPEWRITER -> current.copy(
+            animationStyle = style,
+            highlightEnabled = false,
+            textColorEnabled = true,
+            textColorPaintMode = CaptionPaintMode.COLOR,
+            textColorArgb = 0xFFFFFFFFL,
+            strokeEnabled = false,
+            shadowEnabled = true,
+            shadowColorArgb = 0xFF000000L,
+            shadowOpacityPercent = 85,
+            shadowBlurRadius = 12,
+            shadowOuterGlowEnabled = false,
+            shadowOffsetX = 0,
+            shadowOffsetY = 4,
+            animGlowEnabled = false
+        )
+
+        // Video 2 (WA0013): Crisp white text + sharp black outline stroke + soft drop shadow
+        CaptionAnimationStyle.WORD_BUILD -> current.copy(
+            animationStyle = style,
+            highlightEnabled = false,
+            textColorEnabled = true,
+            textColorPaintMode = CaptionPaintMode.COLOR,
+            textColorArgb = 0xFFFFFFFFL,
+            strokeEnabled = true,
+            strokePaintMode = CaptionPaintMode.COLOR,
+            strokeColorArgb = 0xFF000000L,
+            strokeWidth = 6,
+            shadowEnabled = true,
+            shadowColorArgb = 0xFF000000L,
+            shadowOpacityPercent = 65,
+            shadowBlurRadius = 8,
+            shadowOuterGlowEnabled = false,
+            shadowOffsetX = 0,
+            shadowOffsetY = 3,
+            animGlowEnabled = false
+        )
+
+        // Video 3 (WA0016): Bright white active/spoken + dimmed upcoming + black outline + soft shadow
+        CaptionAnimationStyle.SPOTLIGHT_DIM -> current.copy(
+            animationStyle = style,
+            highlightEnabled = false,
+            textColorEnabled = true,
+            textColorPaintMode = CaptionPaintMode.COLOR,
+            textColorArgb = 0xFFFFFFFFL,
+            strokeEnabled = true,
+            strokePaintMode = CaptionPaintMode.COLOR,
+            strokeColorArgb = 0xFF000000L,
+            strokeWidth = 5,
+            shadowEnabled = true,
+            shadowColorArgb = 0xFF000000L,
+            shadowOpacityPercent = 70,
+            shadowBlurRadius = 10,
+            shadowOuterGlowEnabled = false,
+            shadowOffsetX = 0,
+            shadowOffsetY = 3,
+            animDimOpacityPercent = 30,
+            animGlowEnabled = false
+        )
+
+        // Video 4 (WA0015): Centered bold single white word + thin edge stroke + strong dark shadow
+        CaptionAnimationStyle.WORD_POP -> current.copy(
+            animationStyle = style,
+            highlightEnabled = false,
+            textColorEnabled = true,
+            textColorPaintMode = CaptionPaintMode.COLOR,
+            textColorArgb = 0xFFFFFFFFL,
+            strokeEnabled = true,
+            strokePaintMode = CaptionPaintMode.COLOR,
+            strokeColorArgb = 0xFF000000L,
+            strokeWidth = 4,
+            shadowEnabled = true,
+            shadowColorArgb = 0xFF000000L,
+            shadowOpacityPercent = 85,
+            shadowBlurRadius = 12,
+            shadowOuterGlowEnabled = false,
+            shadowOffsetX = 0,
+            shadowOffsetY = 4,
+            animGlowEnabled = false
+        )
+
+        // Video 5 (WA0018): Crisp white text + glowing purple sliding pill highlight + soft shadow
+        CaptionAnimationStyle.SLIDING_BOX -> current.copy(
+            animationStyle = style,
+            highlightEnabled = true,
+            highlightColorArgb = 0xFF9B26FFL,
+            highlightRadiusPercent = 34,
+            highlightSizePercent = 28,
+            textColorEnabled = true,
+            textColorPaintMode = CaptionPaintMode.COLOR,
+            textColorArgb = 0xFFFFFFFFL,
+            strokeEnabled = false,
+            shadowEnabled = true,
+            shadowColorArgb = 0xFF000000L,
+            shadowOpacityPercent = 70,
+            shadowBlurRadius = 8,
+            shadowOuterGlowEnabled = false,
+            shadowOffsetX = 0,
+            shadowOffsetY = 3,
+            animGlowEnabled = true,
+            animGlowIntensityPercent = 65
+        )
+
+        // Video 6 (WA0017): Clean bold white text + smooth soft ambient dark shadow
+        CaptionAnimationStyle.FADE -> current.copy(
+            animationStyle = style,
+            highlightEnabled = false,
+            textColorEnabled = true,
+            textColorPaintMode = CaptionPaintMode.COLOR,
+            textColorArgb = 0xFFFFFFFFL,
+            strokeEnabled = false,
+            shadowEnabled = true,
+            shadowColorArgb = 0xFF000000L,
+            shadowOpacityPercent = 80,
+            shadowBlurRadius = 11,
+            shadowOuterGlowEnabled = false,
+            shadowOffsetX = 0,
+            shadowOffsetY = 3,
+            animGlowEnabled = false
+        )
+
+        // Video 7 (WA0019): Vibrant yellow karaoke sweep over translucent upcoming + soft shadow
+        CaptionAnimationStyle.KARAOKE_SWEEP -> current.copy(
+            animationStyle = style,
+            highlightEnabled = true,
+            highlightColorArgb = 0xFFFFE135L,
+            textColorEnabled = true,
+            textColorPaintMode = CaptionPaintMode.COLOR,
+            textColorArgb = 0xFFFFFFFFL,
+            strokeEnabled = false,
+            shadowEnabled = true,
+            shadowColorArgb = 0xFF000000L,
+            shadowOpacityPercent = 72,
+            shadowBlurRadius = 9,
+            shadowOuterGlowEnabled = false,
+            shadowOffsetX = 0,
+            shadowOffsetY = 3,
+            animDimOpacityPercent = 30,
+            animGlowEnabled = false
+        )
+
+        // Video 8 (WA0022): Clean white text + light crisp outline + gentle drop shadow
+        CaptionAnimationStyle.CLEAN_RISE -> current.copy(
+            animationStyle = style,
+            highlightEnabled = false,
+            textColorEnabled = true,
+            textColorPaintMode = CaptionPaintMode.COLOR,
+            textColorArgb = 0xFFFFFFFFL,
+            strokeEnabled = true,
+            strokePaintMode = CaptionPaintMode.COLOR,
+            strokeColorArgb = 0xFF000000L,
+            strokeWidth = 4,
+            shadowEnabled = true,
+            shadowColorArgb = 0xFF000000L,
+            shadowOpacityPercent = 60,
+            shadowBlurRadius = 8,
+            shadowOuterGlowEnabled = false,
+            shadowOffsetX = 0,
+            shadowOffsetY = 2,
+            animGlowEnabled = false
+        )
+
+        // Video 9 (WA0020): Crisp white sentence + glowing amber active word tint + dark shadow
+        CaptionAnimationStyle.COLOR_GLOW -> current.copy(
+            animationStyle = style,
+            highlightEnabled = true,
+            highlightColorArgb = 0xFFFFB800L,
+            textColorEnabled = true,
+            textColorPaintMode = CaptionPaintMode.COLOR,
+            textColorArgb = 0xFFFFFFFFL,
+            strokeEnabled = false,
+            shadowEnabled = true,
+            shadowColorArgb = 0xFF000000L,
+            shadowOpacityPercent = 75,
+            shadowBlurRadius = 10,
+            shadowOuterGlowEnabled = false,
+            shadowOffsetX = 0,
+            shadowOffsetY = 3,
+            animGlowEnabled = true,
+            animGlowIntensityPercent = 80
+        )
+
+        // Video 10 (WA0021): Bold white text + crisp black stroke + glowing rounded word box + shadow
+        CaptionAnimationStyle.ZOOM_BOX -> current.copy(
+            animationStyle = style,
+            highlightEnabled = true,
+            highlightColorArgb = 0xFFFFD60AL,
+            highlightRadiusPercent = 30,
+            highlightSizePercent = 24,
+            textColorEnabled = true,
+            textColorPaintMode = CaptionPaintMode.COLOR,
+            textColorArgb = 0xFFFFFFFFL,
+            strokeEnabled = true,
+            strokePaintMode = CaptionPaintMode.COLOR,
+            strokeColorArgb = 0xFF000000L,
+            strokeWidth = 5,
+            shadowEnabled = true,
+            shadowColorArgb = 0xFF000000L,
+            shadowOpacityPercent = 70,
+            shadowBlurRadius = 9,
+            shadowOuterGlowEnabled = false,
+            shadowOffsetX = 0,
+            shadowOffsetY = 3,
+            animGlowEnabled = true,
+            animGlowIntensityPercent = 45
+        )
+    }
 
     fun easeOutCubic(t: Float): Float {
         val x = t.coerceIn(0f, 1f)
@@ -106,7 +419,10 @@ object CaptionAnimationEngine {
         sentence: TimedSentence,
         activeWordIndex: Int,
         timeMs: Long,
-        highlightEnabled: Boolean
+        highlightEnabled: Boolean,
+        dimOpacityPercent: Int = 30,
+        glowEnabled: Boolean = true,
+        glowIntensityPercent: Int = 65
     ): CaptionAnimSentenceState {
         val wordCount = sentence.words.size
         if (wordCount == 0) {
@@ -117,6 +433,8 @@ object CaptionAnimationEngine {
         val elapsedSentence = (timeMs - sentence.startMs).coerceAtLeast(0L).toFloat()
         val remainingSentence = (sentence.endMs - timeMs).coerceAtLeast(0L).toFloat()
         val clampedActiveIdx = activeWordIndex.coerceIn(0, wordCount - 1)
+        val dimAlpha = (dimOpacityPercent.coerceIn(5, 85) / 100f)
+        val glowFactor = if (glowEnabled) (glowIntensityPercent.coerceIn(0, 100) / 100f) else 0f
 
         return when (style) {
             CaptionAnimationStyle.NONE -> {
@@ -138,7 +456,6 @@ object CaptionAnimationEngine {
                         )
                         else -> {
                             val wDur = max(60f, (w.endMs - w.startMs).toFloat())
-                            // Finish revealing slightly before the word ends so it's readable
                             val revealWindow = (wDur * 0.82f).coerceAtLeast(40f)
                             val rawProg = ((timeMs - w.startMs).coerceAtLeast(0L) / revealWindow)
                                 .coerceIn(0f, 1f)
@@ -186,13 +503,13 @@ object CaptionAnimationEngine {
                 val wordStates = sentence.words.mapIndexed { idx, w ->
                     when {
                         idx < clampedActiveIdx -> CaptionAnimWordState(alpha = 1f)
-                        idx > clampedActiveIdx -> CaptionAnimWordState(alpha = 0.30f)
+                        idx > clampedActiveIdx -> CaptionAnimWordState(alpha = dimAlpha)
                         else -> {
                             val wDur = max(60f, (w.endMs - w.startMs).toFloat())
                             val window = min(140f, wDur * 0.45f).coerceAtLeast(35f)
                             val p = easeOutCubic(((timeMs - w.startMs).coerceAtLeast(0L) / window).coerceIn(0f, 1f))
                             CaptionAnimWordState(
-                                alpha = lerp(0.45f, 1f, p),
+                                alpha = lerp(max(dimAlpha, 0.45f), 1f, p),
                                 highlightBoxAlpha = p
                             )
                         }
@@ -238,13 +555,14 @@ object CaptionAnimationEngine {
                     CaptionAnimWordState(
                         alpha = 1f,
                         scale = if (isActive) lerp(1.0f, 1.03f, easedP) else 1f,
-                        glowAlpha = if (isActive) 0.55f else 0f
+                        glowAlpha = if (isActive) glowFactor * 0.65f else 0f
                     )
                 }
                 CaptionAnimSentenceState(
                     boxFromWordIndex = fromIdx,
                     boxToWordIndex = clampedActiveIdx,
                     boxSlideProgress = if (fromIdx == clampedActiveIdx) 1f else easedP,
+                    boxGlowAlpha = glowFactor * 0.55f,
                     hasSlidingBox = highlightEnabled,
                     wordStates = wordStates
                 )
@@ -272,13 +590,13 @@ object CaptionAnimationEngine {
                         idx < clampedActiveIdx -> CaptionAnimWordState(
                             alpha = 1f,
                             revealFraction = 1f,
-                            unrevealedAlpha = 0.28f,
+                            unrevealedAlpha = dimAlpha,
                             useHighlightColor = true
                         )
                         idx > clampedActiveIdx -> CaptionAnimWordState(
                             alpha = 1f,
                             revealFraction = 0f,
-                            unrevealedAlpha = 0.28f,
+                            unrevealedAlpha = dimAlpha,
                             useHighlightColor = true
                         )
                         else -> {
@@ -288,7 +606,7 @@ object CaptionAnimationEngine {
                             CaptionAnimWordState(
                                 alpha = 1f,
                                 revealFraction = easeInOutCubic(p),
-                                unrevealedAlpha = 0.28f,
+                                unrevealedAlpha = dimAlpha,
                                 useHighlightColor = true,
                                 scale = lerp(1.0f, 1.04f, kotlin.math.sin(p * Math.PI).toFloat())
                             )
@@ -336,7 +654,7 @@ object CaptionAnimationEngine {
                             alpha = 1f,
                             scale = 1f + bump * 0.08f,
                             useHighlightColor = true,
-                            glowAlpha = lerp(0.8f, 0.35f, p)
+                            glowAlpha = glowFactor * lerp(1.0f, 0.45f, p)
                         )
                     } else {
                         CaptionAnimWordState(
@@ -366,7 +684,7 @@ object CaptionAnimationEngine {
                             scale = lerp(1.0f, 1.05f, easeOutBack(bp, 1.2f)),
                             highlightBoxScale = lerp(0.75f, 1f, easeOutBack(bp, 1.3f)),
                             highlightBoxAlpha = easeOutCubic(bp),
-                            glowAlpha = 0.35f
+                            glowAlpha = glowFactor * 0.65f
                         )
                     } else {
                         CaptionAnimWordState(alpha = 1f, highlightBoxAlpha = 0f)
@@ -387,11 +705,16 @@ object CaptionAnimationEngine {
     fun computeSingleWordState(
         style: CaptionAnimationStyle,
         word: TimedWord,
-        timeMs: Long
+        timeMs: Long,
+        dimOpacityPercent: Int = 30,
+        glowEnabled: Boolean = true,
+        glowIntensityPercent: Int = 65
     ): CaptionAnimWordState {
         val wDur = max(60f, (word.endMs - word.startMs).toFloat())
         val elapsed = (timeMs - word.startMs).coerceAtLeast(0L).toFloat()
         val remaining = (word.endMs - timeMs).coerceAtLeast(0L).toFloat()
+        val dimAlpha = (dimOpacityPercent.coerceIn(5, 85) / 100f)
+        val glowFactor = if (glowEnabled) (glowIntensityPercent.coerceIn(0, 100) / 100f) else 0f
 
         return when (style) {
             CaptionAnimationStyle.NONE -> CaptionAnimWordState()
@@ -421,7 +744,7 @@ object CaptionAnimationEngine {
                 val win = min(140f, wDur * 0.45f).coerceAtLeast(35f)
                 val p = easeOutCubic((elapsed / win).coerceIn(0f, 1f))
                 CaptionAnimWordState(
-                    alpha = lerp(0.45f, 1f, p),
+                    alpha = lerp(max(dimAlpha, 0.45f), 1f, p),
                     highlightBoxAlpha = p
                 )
             }
@@ -445,7 +768,7 @@ object CaptionAnimationEngine {
                 CaptionAnimWordState(
                     alpha = 1f,
                     scale = lerp(0.95f, 1.02f, p),
-                    glowAlpha = 0.55f,
+                    glowAlpha = glowFactor * 0.65f,
                     highlightBoxScale = lerp(0.85f, 1f, p),
                     highlightBoxAlpha = 1f
                 )
@@ -469,7 +792,7 @@ object CaptionAnimationEngine {
                 CaptionAnimWordState(
                     alpha = 1f,
                     revealFraction = easeInOutCubic(p),
-                    unrevealedAlpha = 0.28f,
+                    unrevealedAlpha = dimAlpha,
                     useHighlightColor = true,
                     scale = lerp(1.0f, 1.04f, kotlin.math.sin(p * Math.PI).toFloat())
                 )
@@ -493,7 +816,7 @@ object CaptionAnimationEngine {
                     alpha = 1f,
                     scale = 1f + bump * 0.08f,
                     useHighlightColor = true,
-                    glowAlpha = lerp(0.8f, 0.35f, p)
+                    glowAlpha = glowFactor * lerp(1.0f, 0.45f, p)
                 )
             }
 
@@ -506,7 +829,7 @@ object CaptionAnimationEngine {
                     scale = scale,
                     highlightBoxScale = scale,
                     highlightBoxAlpha = easeOutCubic(p),
-                    glowAlpha = 0.35f
+                    glowAlpha = glowFactor * 0.65f
                 )
             }
         }

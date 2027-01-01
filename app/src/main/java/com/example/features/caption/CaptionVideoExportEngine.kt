@@ -675,7 +675,10 @@ object CaptionVideoExportEngine {
                     sentence = sentence,
                     activeWordIndex = frame.activeWordIndex,
                     timeMs = timeMs,
-                    highlightEnabled = styleSettings.highlightEnabled
+                    highlightEnabled = styleSettings.highlightEnabled,
+                    dimOpacityPercent = styleSettings.animDimOpacityPercent,
+                    glowEnabled = styleSettings.animGlowEnabled,
+                    glowIntensityPercent = styleSettings.animGlowIntensityPercent
                 )
             } else {
                 CaptionAnimSentenceState(
@@ -683,7 +686,10 @@ object CaptionVideoExportEngine {
                         CaptionAnimationEngine.computeSingleWordState(
                             style = animStyle,
                             word = wordsToDraw.first(),
-                            timeMs = timeMs
+                            timeMs = timeMs,
+                            dimOpacityPercent = styleSettings.animDimOpacityPercent,
+                            glowEnabled = styleSettings.animGlowEnabled,
+                            glowIntensityPercent = styleSettings.animGlowIntensityPercent
                         )
                     )
                 )
@@ -737,11 +743,16 @@ object CaptionVideoExportEngine {
                 ) + padH
                 val top = boxTop - padV
                 val bottom = boxBottom + padV
-                val glowPad = 4f * dpScale
 
-                highlightRect.set(left - glowPad, top - glowPad, right + glowPad, bottom + glowPad)
-                highlightPaint.color = scaleAlpha(highlightColor, 0.28f * sentenceAnim.alpha)
-                canvas.drawRoundRect(highlightRect, cornerRadius + glowPad, cornerRadius + glowPad, highlightPaint)
+                if (sentenceAnim.boxGlowAlpha > 0.01f) {
+                    val glowPad = (2.5f + sentenceAnim.boxGlowAlpha * 5.5f) * dpScale
+                    highlightRect.set(left - glowPad, top - glowPad, right + glowPad, bottom + glowPad)
+                    highlightPaint.color = scaleAlpha(
+                        highlightColor,
+                        sentenceAnim.boxGlowAlpha.coerceIn(0f, 0.7f) * sentenceAnim.alpha
+                    )
+                    canvas.drawRoundRect(highlightRect, cornerRadius + glowPad, cornerRadius + glowPad, highlightPaint)
+                }
 
                 highlightRect.set(left, top, right, bottom)
                 highlightPaint.color = scaleAlpha(highlightColor, sentenceAnim.alpha)

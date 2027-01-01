@@ -25,11 +25,15 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
@@ -192,11 +196,8 @@ fun CaptionStyleControlsCard(
 
             CaptionStyleTab.ANIMATION -> {
                 AnimationTabContent(
-                    selectedStyle = styleSettings.animationStyle,
-                    highlightColorArgb = styleSettings.highlightColorArgb,
-                    onSelectAnimation = { style ->
-                        onUpdateStyleSettings { it.copy(animationStyle = style) }
-                    }
+                    styleSettings = styleSettings,
+                    onUpdateStyleSettings = onUpdateStyleSettings
                 )
             }
         }
@@ -759,16 +760,21 @@ private fun CaptionFloatingOptionRow(
 
 @Composable
 private fun AnimationTabContent(
-    selectedStyle: CaptionAnimationStyle,
-    highlightColorArgb: Long,
-    onSelectAnimation: (CaptionAnimationStyle) -> Unit
+    styleSettings: CaptionStyleSettings,
+    onUpdateStyleSettings: ((CaptionStyleSettings) -> CaptionStyleSettings) -> Unit
 ) {
     val palette = LocalS5Palette.current
-    val accentPreviewColor = remember(highlightColorArgb) { Color(highlightColorArgb.toInt()) }
+    val selectedStyle = styleSettings.animationStyle
+    val accentPreviewColor = remember(styleSettings.highlightColorArgb) {
+        Color(styleSettings.highlightColorArgb.toInt())
+    }
     val presets = remember {
         CaptionAnimationStyle.entries.filter { it != CaptionAnimationStyle.NONE }
     }
     val presetRows = remember(presets) { presets.chunked(2) }
+    val capabilities = remember(selectedStyle) {
+        CaptionAnimationEngine.capabilitiesFor(selectedStyle)
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
@@ -784,11 +790,15 @@ private fun AnimationTabContent(
             style = CaptionAnimationStyle.NONE,
             isSelected = selectedStyle == CaptionAnimationStyle.NONE,
             accentPreviewColor = accentPreviewColor,
-            onClick = { onSelectAnimation(CaptionAnimationStyle.NONE) },
+            onClick = {
+                onUpdateStyleSettings { cur ->
+                    CaptionAnimationEngine.applyAnimationPreset(CaptionAnimationStyle.NONE, cur)
+                }
+            },
             modifier = Modifier.fillMaxWidth()
         )
 
-        // Balanced 5 x 2 grid for all 10 motion styles
+        // Balanced 5 x 2 grid for all 10 reference presets (applies full authentic look + motion)
         presetRows.forEach { pair ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -799,7 +809,11 @@ private fun AnimationTabContent(
                         style = style,
                         isSelected = selectedStyle == style,
                         accentPreviewColor = accentPreviewColor,
-                        onClick = { onSelectAnimation(style) },
+                        onClick = {
+                            onUpdateStyleSettings { cur ->
+                                CaptionAnimationEngine.applyAnimationPreset(style, cur)
+                            }
+                        },
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -808,6 +822,349 @@ private fun AnimationTabContent(
                 }
             }
         }
+
+        HorizontalDivider(
+            modifier = Modifier.padding(vertical = 2.dp),
+            color = palette.borderSubtle
+        )
+
+        if (!capabilities.hasAnyControls) {
+            Text(
+                text = stringResource(R.string.caption_anim_none_controls_note),
+                color = palette.textSecondary,
+                fontFamily = InterFont,
+                fontSize = 11.sp,
+                lineHeight = 16.sp,
+                modifier = Modifier.testTag("caption_anim_none_note")
+            )
+        } else {
+            AnimationDynamicControlsSection(
+                style = selectedStyle,
+                capabilities = capabilities,
+                styleSettings = styleSettings,
+                onUpdateStyleSettings = onUpdateStyleSettings
+            )
+        }
+    }
+}
+
+@Composable
+private fun AnimationDynamicControlsSection(
+    style: CaptionAnimationStyle,
+    capabilities: CaptionAnimationCapabilities,
+    styleSettings: CaptionStyleSettings,
+    onUpdateStyleSettings: ((CaptionStyleSettings) -> CaptionStyleSettings) -> Unit
+) {
+    val palette = LocalS5Palette.current
+    val (titleRes, _) = captionAnimationStrings(style)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(palette.cardRecessed)
+            .border(1.dp, palette.borderSubtle, RoundedCornerShape(14.dp))
+            .padding(12.dp)
+            .testTag("caption_anim_dynamic_controls"),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Section Header + Reset Look button to snap back to the reference video's preset look
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = stringResource(R.string.caption_anim_controls_title, stringResource(titleRes)),
+                color = palette.textPrimary,
+                fontFamily = InterFont,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(
+                onClick = {
+                    onUpdateStyleSettings { cur ->
+                        CaptionAnimationEngine.applyAnimationPreset(style, cur)
+                    }
+                },
+                modifier = Modifier.testTag("caption_anim_reset_look")
+            ) {
+                Text(
+                    text = stringResource(R.string.caption_anim_reset_look),
+                    color = palette.accentBlue,
+                    fontFamily = InterFont,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 11.sp
+                )
+            }
+        }
+
+        // 1. Highlight Box controls (ONLY for SLIDING_BOX, ZOOM_BOX)
+        if (capabilities.showHighlightBox) {
+            UnifiedColorButton(
+                colorArgb = styleSettings.highlightColorArgb,
+                onColorChange = { argb ->
+                    onUpdateStyleSettings { it.copy(highlightEnabled = true, highlightColorArgb = argb) }
+                },
+                label = stringResource(R.string.caption_anim_ctrl_box_color),
+                testTag = "caption_anim_box_color_button"
+            )
+            AnimationCompactSlider(
+                label = stringResource(R.string.caption_anim_ctrl_box_radius),
+                value = styleSettings.highlightRadiusPercent,
+                range = 0..100,
+                valueText = "${styleSettings.highlightRadiusPercent}%",
+                onValueChange = { r -> onUpdateStyleSettings { it.copy(highlightRadiusPercent = r) } },
+                testTag = "caption_anim_box_radius_slider"
+            )
+            AnimationCompactSlider(
+                label = stringResource(R.string.caption_anim_ctrl_box_size),
+                value = styleSettings.highlightSizePercent,
+                range = 0..100,
+                valueText = "${styleSettings.highlightSizePercent}%",
+                onValueChange = { s -> onUpdateStyleSettings { it.copy(highlightSizePercent = s) } },
+                testTag = "caption_anim_box_size_slider"
+            )
+        }
+
+        // 2. Active / Sweep Color picker (ONLY for KARAOKE_SWEEP, COLOR_GLOW)
+        if (capabilities.showActiveTintColor) {
+            val tintLabel = stringResource(
+                if (capabilities.isKaraokeTint) R.string.caption_anim_ctrl_sweep_color
+                else R.string.caption_anim_ctrl_active_color
+            )
+            UnifiedColorButton(
+                colorArgb = styleSettings.highlightColorArgb,
+                onColorChange = { argb ->
+                    onUpdateStyleSettings { it.copy(highlightEnabled = true, highlightColorArgb = argb) }
+                },
+                label = tintLabel,
+                testTag = "caption_anim_active_color_button"
+            )
+        }
+
+        // 3. Glow toggle + Intensity slider (ONLY for SLIDING_BOX, COLOR_GLOW, ZOOM_BOX)
+        if (capabilities.showGlow) {
+            AnimationCompactToggleRow(
+                label = stringResource(R.string.caption_anim_ctrl_glow),
+                checked = styleSettings.animGlowEnabled,
+                onCheckedChange = { enabled ->
+                    onUpdateStyleSettings { it.copy(animGlowEnabled = enabled) }
+                },
+                testTag = "caption_anim_glow_toggle"
+            )
+            if (styleSettings.animGlowEnabled) {
+                AnimationCompactSlider(
+                    label = stringResource(R.string.caption_anim_ctrl_glow_intensity),
+                    value = styleSettings.animGlowIntensityPercent,
+                    range = 0..100,
+                    valueText = "${styleSettings.animGlowIntensityPercent}%",
+                    onValueChange = { v -> onUpdateStyleSettings { it.copy(animGlowIntensityPercent = v) } },
+                    testTag = "caption_anim_glow_intensity_slider"
+                )
+            }
+        }
+
+        // 4. Upcoming / Unspoken Opacity slider (ONLY for SPOTLIGHT_DIM, KARAOKE_SWEEP)
+        if (capabilities.showDimOpacity) {
+            AnimationCompactSlider(
+                label = stringResource(R.string.caption_anim_ctrl_dim_opacity),
+                value = styleSettings.animDimOpacityPercent,
+                range = 5..80,
+                valueText = "${styleSettings.animDimOpacityPercent}%",
+                onValueChange = { v -> onUpdateStyleSettings { it.copy(animDimOpacityPercent = v) } },
+                testTag = "caption_anim_dim_opacity_slider"
+            )
+        }
+
+        // 5. Base Text Color picker
+        if (capabilities.showTextColor) {
+            UnifiedColorButton(
+                colorArgb = styleSettings.textColorArgb,
+                onColorChange = { argb ->
+                    onUpdateStyleSettings {
+                        it.copy(
+                            textColorEnabled = true,
+                            textColorPaintMode = CaptionPaintMode.COLOR,
+                            textColorArgb = argb
+                        )
+                    }
+                },
+                label = stringResource(R.string.caption_anim_ctrl_text_color),
+                testTag = "caption_anim_text_color_button"
+            )
+        }
+
+        // 6. Border / Stroke controls (ONLY for animations that have outline stroke)
+        if (capabilities.showStroke) {
+            HorizontalDivider(color = palette.borderSubtle.copy(alpha = 0.6f))
+            AnimationCompactToggleRow(
+                label = stringResource(R.string.caption_anim_ctrl_stroke),
+                checked = styleSettings.strokeEnabled,
+                onCheckedChange = { enabled ->
+                    onUpdateStyleSettings { it.copy(strokeEnabled = enabled) }
+                },
+                testTag = "caption_anim_stroke_toggle"
+            )
+            if (styleSettings.strokeEnabled) {
+                UnifiedColorButton(
+                    colorArgb = styleSettings.strokeColorArgb,
+                    onColorChange = { argb ->
+                        onUpdateStyleSettings {
+                            it.copy(
+                                strokePaintMode = CaptionPaintMode.COLOR,
+                                strokeColorArgb = argb
+                            )
+                        }
+                    },
+                    label = stringResource(R.string.caption_anim_ctrl_stroke_color),
+                    testTag = "caption_anim_stroke_color_button"
+                )
+                AnimationCompactSlider(
+                    label = stringResource(R.string.caption_anim_ctrl_stroke_width),
+                    value = styleSettings.strokeWidth,
+                    range = 1..20,
+                    valueText = "${styleSettings.strokeWidth}px",
+                    onValueChange = { w -> onUpdateStyleSettings { it.copy(strokeWidth = w) } },
+                    testTag = "caption_anim_stroke_width_slider"
+                )
+            }
+        }
+
+        // 7. Shadow controls (ONLY for animations that have drop shadow)
+        if (capabilities.showShadow) {
+            HorizontalDivider(color = palette.borderSubtle.copy(alpha = 0.6f))
+            AnimationCompactToggleRow(
+                label = stringResource(R.string.caption_anim_ctrl_shadow),
+                checked = styleSettings.shadowEnabled,
+                onCheckedChange = { enabled ->
+                    onUpdateStyleSettings { it.copy(shadowEnabled = enabled) }
+                },
+                testTag = "caption_anim_shadow_toggle"
+            )
+            if (styleSettings.shadowEnabled) {
+                UnifiedColorButton(
+                    colorArgb = styleSettings.shadowColorArgb,
+                    onColorChange = { argb ->
+                        onUpdateStyleSettings { it.copy(shadowColorArgb = argb) }
+                    },
+                    label = stringResource(R.string.caption_anim_ctrl_shadow_color),
+                    testTag = "caption_anim_shadow_color_button"
+                )
+                AnimationCompactSlider(
+                    label = stringResource(R.string.caption_anim_ctrl_shadow_opacity),
+                    value = styleSettings.shadowOpacityPercent,
+                    range = 0..100,
+                    valueText = "${styleSettings.shadowOpacityPercent}%",
+                    onValueChange = { o -> onUpdateStyleSettings { it.copy(shadowOpacityPercent = o) } },
+                    testTag = "caption_anim_shadow_opacity_slider"
+                )
+                AnimationCompactSlider(
+                    label = stringResource(R.string.caption_anim_ctrl_shadow_blur),
+                    value = styleSettings.shadowBlurRadius,
+                    range = 0..30,
+                    valueText = "${styleSettings.shadowBlurRadius}px",
+                    onValueChange = { b -> onUpdateStyleSettings { it.copy(shadowBlurRadius = b) } },
+                    testTag = "caption_anim_shadow_blur_slider"
+                )
+                if (capabilities.showShadowOffsetY) {
+                    AnimationCompactSlider(
+                        label = stringResource(R.string.caption_anim_ctrl_shadow_offset_y),
+                        value = styleSettings.shadowOffsetY,
+                        range = -12..16,
+                        valueText = "${styleSettings.shadowOffsetY}px",
+                        onValueChange = { y -> onUpdateStyleSettings { it.copy(shadowOffsetY = y) } },
+                        testTag = "caption_anim_shadow_offset_y_slider"
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnimationCompactToggleRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    testTag: String
+) {
+    val palette = LocalS5Palette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            color = palette.textPrimary,
+            fontFamily = InterFont,
+            fontWeight = FontWeight.Medium,
+            fontSize = 12.sp
+        )
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = palette.onPrimaryAction,
+                checkedTrackColor = palette.accentBlue,
+                uncheckedThumbColor = palette.textSecondary,
+                uncheckedTrackColor = palette.cardElevated
+            ),
+            modifier = Modifier.testTag(testTag)
+        )
+    }
+}
+
+@Composable
+private fun AnimationCompactSlider(
+    label: String,
+    value: Int,
+    range: IntRange,
+    valueText: String,
+    onValueChange: (Int) -> Unit,
+    testTag: String
+) {
+    val palette = LocalS5Palette.current
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = label,
+                color = palette.textSecondary,
+                fontFamily = InterFont,
+                fontWeight = FontWeight.Medium,
+                fontSize = 11.sp
+            )
+            Text(
+                text = valueText,
+                color = palette.textPrimary,
+                fontFamily = JetBrainsMonoFont,
+                fontWeight = FontWeight.Medium,
+                fontSize = 11.sp
+            )
+        }
+        Slider(
+            value = value.toFloat().coerceIn(range.first.toFloat(), range.last.toFloat()),
+            onValueChange = { onValueChange(it.roundToInt().coerceIn(range.first, range.last)) },
+            valueRange = range.first.toFloat()..range.last.toFloat(),
+            colors = SliderDefaults.colors(
+                thumbColor = palette.accentBlue,
+                activeTrackColor = palette.accentBlue,
+                inactiveTrackColor = palette.cardElevated
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag(testTag)
+        )
     }
 }
 

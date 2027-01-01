@@ -239,7 +239,11 @@ data class CaptionStyleSettings(
         ),
         angleDegrees = 45f
     ),
-    val strokeWidth: Int = 8
+    val strokeWidth: Int = 8,
+    // Motion preset fine-tuning controls (shown dynamically only for animations that support them)
+    val animDimOpacityPercent: Int = 30,
+    val animGlowEnabled: Boolean = true,
+    val animGlowIntensityPercent: Int = 65
 )
 
 @Serializable

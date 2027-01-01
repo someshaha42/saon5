@@ -466,13 +466,25 @@ private fun SingleRowSentenceRenderer(
     val density = LocalDensity.current
 
     val animStyle = styleSettings.animationStyle
-    val sentenceAnim = remember(animStyle, sentence.id, activeWordIndex, currentMs, styleSettings.highlightEnabled) {
+    val sentenceAnim = remember(
+        animStyle,
+        sentence.id,
+        activeWordIndex,
+        currentMs,
+        styleSettings.highlightEnabled,
+        styleSettings.animDimOpacityPercent,
+        styleSettings.animGlowEnabled,
+        styleSettings.animGlowIntensityPercent
+    ) {
         CaptionAnimationEngine.computeSentenceState(
             style = animStyle,
             sentence = sentence,
             activeWordIndex = activeWordIndex,
             timeMs = currentMs,
-            highlightEnabled = styleSettings.highlightEnabled
+            highlightEnabled = styleSettings.highlightEnabled,
+            dimOpacityPercent = styleSettings.animDimOpacityPercent,
+            glowEnabled = styleSettings.animGlowEnabled,
+            glowIntensityPercent = styleSettings.animGlowIntensityPercent
         )
     }
 
@@ -502,14 +514,16 @@ private fun SingleRowSentenceRenderer(
                         val right = CaptionAnimationEngine.lerp(startRect.right, toRect.right, t) + hPx
                         val bottom = CaptionAnimationEngine.lerp(startRect.bottom, toRect.bottom, t) + vPx
 
-                        // Soft glow halo behind the gliding pill
-                        val glowPad = 4.dp.toPx()
-                        drawRoundRect(
-                            color = highlightColor.copy(alpha = 0.28f),
-                            topLeft = Offset(left - glowPad, top - glowPad),
-                            size = Size((right - left) + glowPad * 2f, (bottom - top) + glowPad * 2f),
-                            cornerRadius = CornerRadius(rPx + glowPad, rPx + glowPad)
-                        )
+                        // Dynamic glow halo behind the gliding pill driven by Glow toggle & Intensity
+                        if (sentenceAnim.boxGlowAlpha > 0.01f) {
+                            val glowPad = (2.5f + sentenceAnim.boxGlowAlpha * 5.5f).dp.toPx()
+                            drawRoundRect(
+                                color = highlightColor.copy(alpha = sentenceAnim.boxGlowAlpha.coerceIn(0f, 0.7f)),
+                                topLeft = Offset(left - glowPad, top - glowPad),
+                                size = Size((right - left) + glowPad * 2f, (bottom - top) + glowPad * 2f),
+                                cornerRadius = CornerRadius(rPx + glowPad, rPx + glowPad)
+                            )
+                        }
                         drawRoundRect(
                             color = highlightColor,
                             topLeft = Offset(left, top),
@@ -583,11 +597,22 @@ private fun SingleRowWordRenderer(
     val density = LocalDensity.current
 
     val animStyle = styleSettings.animationStyle
-    val wordAnim = remember(animStyle, word.wordIndex, word.startMs, currentMs) {
+    val wordAnim = remember(
+        animStyle,
+        word.wordIndex,
+        word.startMs,
+        currentMs,
+        styleSettings.animDimOpacityPercent,
+        styleSettings.animGlowEnabled,
+        styleSettings.animGlowIntensityPercent
+    ) {
         CaptionAnimationEngine.computeSingleWordState(
             style = animStyle,
             word = word,
-            timeMs = currentMs
+            timeMs = currentMs,
+            dimOpacityPercent = styleSettings.animDimOpacityPercent,
+            glowEnabled = styleSettings.animGlowEnabled,
+            glowIntensityPercent = styleSettings.animGlowIntensityPercent
         )
     }
 
