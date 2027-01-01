@@ -9,12 +9,11 @@ import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Thread-safe orchestrator for the local Whisper.cpp offline English caption pipeline.
+ * Thread-safe orchestrator for the local Whisper.cpp offline caption pipeline.
  * Ensures:
  * - Single-flight inference (Mutex protects against simultaneous operations)
  * - Persistent positive handle caching with clean release on replace / destroy
- * - Safe cancellation across both audio decoding and native Whisper decoding
- * - Automatic spoken language detection -> direct English transcription or real English translation
+ * - Automatic spoken language detection -> direct verbatim transcription in the spoken language
  */
 class WhisperCaptionEngine(
     private val context: Context,
@@ -37,7 +36,6 @@ class WhisperCaptionEngine(
         val detectedLanguage: String = "",
         val detectedLanguageName: String = "",
         val languageProbability: Float = 0f,
-        val translated: Boolean = false,
         val segments: List<NativeSegmentPayload> = emptyList()
     )
 
@@ -131,7 +129,7 @@ class WhisperCaptionEngine(
                 return EngineOutcome.Cancelled("Processing cancelled.")
             }
 
-            // Stage 3: Native Whisper auto-detect + direct English transcribe OR real English translate
+            // Stage 3: Native Whisper auto-detect + direct verbatim transcription in spoken language
             val cpuCores = Runtime.getRuntime().availableProcessors().coerceAtLeast(2)
             val optimalThreads = (cpuCores - 1).coerceIn(2, 6)
 
@@ -176,11 +174,10 @@ class WhisperCaptionEngine(
                     EngineOutcome.Success(
                         CaptionJobResult(
                             layerId = layerId,
-                            detectedLanguageCode = payload.detectedLanguage.ifBlank { "en" },
-                            detectedLanguageName = payload.detectedLanguageName.ifBlank { "english" }
+                            detectedLanguageCode = payload.detectedLanguage.ifBlank { "auto" },
+                            detectedLanguageName = payload.detectedLanguageName.ifBlank { "auto" }
                                 .replaceFirstChar { it.uppercase() },
                             languageProbability = payload.languageProbability,
-                            translatedToEnglish = payload.translated,
                             segments = normalized,
                             srtContent = srt,
                             sourceName = sourceName,

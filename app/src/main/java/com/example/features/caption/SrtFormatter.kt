@@ -3,7 +3,7 @@ package com.example.features.caption
 import java.util.Locale
 
 /**
- * Formats Whisper timestamped English caption segments into standard SubRip (.srt) subtitles.
+ * Formats Whisper timestamped caption segments into standard SubRip (.srt) subtitles.
  * Pure Kotlin so it is fully unit-testable on the JVM.
  */
 object SrtFormatter {
@@ -22,7 +22,7 @@ object SrtFormatter {
     }
 
     /**
-     * Cleans segment whitespace, preserves exact English wording, ensures strictly monotonic
+     * Cleans segment whitespace, preserves exact spoken wording, ensures strictly monotonic
      * non-overlapping timestamps, and assigns sequential 1-based SRT indices.
      */
     fun normalizeSegments(rawSegments: List<CaptionSegment>): List<CaptionSegment> {
@@ -116,15 +116,19 @@ object SrtFormatter {
     }
 
     /**
-     * Builds a safe default filename for downloading the generated American English SRT file.
+     * Builds a safe default filename for downloading the generated SRT file.
      */
-    fun suggestedSrtFileName(audioFileName: String?): String {
+    fun suggestedSrtFileName(audioFileName: String?, languageCode: String? = null): String {
         val base = audioFileName
             ?.substringBeforeLast('.')
             ?.replace(Regex("[^a-zA-Z0-9._-]+"), "_")
             ?.trim('_', '-', '.')
             ?.takeIf { it.isNotBlank() }
             ?: "captions"
-        return "$base.en-US.srt"
+        val lang = languageCode
+            ?.replace(Regex("[^a-zA-Z0-9-]+"), "")
+            ?.trim('-')
+            ?.takeIf { it.isNotBlank() && it.lowercase(Locale.US) != "auto" }
+        return if (lang != null) "$base.$lang.srt" else "$base.srt"
     }
 }

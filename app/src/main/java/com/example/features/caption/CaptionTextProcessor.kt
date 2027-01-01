@@ -24,7 +24,7 @@ object CaptionTextProcessor {
     private val whitespaceRegex = Regex("\\s+")
     private val wordSeparatorSymbols = Regex("[-–—_/\\\\|]+")
     private val currencyRegex = Regex("[$€£₹¥৳]")
-    private val nonWordSymbolRegex = Regex("[^\\p{L}\\p{N}\\s]")
+    private val nonWordSymbolRegex = Regex("[^\\p{L}\\p{M}\\p{N}\\s]")
 
     private val wordEmojiMap: Map<String, String> = mapOf(
         // Emotions & Love

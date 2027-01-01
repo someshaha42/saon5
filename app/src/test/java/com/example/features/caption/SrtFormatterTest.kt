@@ -47,8 +47,9 @@ class SrtFormatterTest {
     }
 
     @Test
-    fun suggestedSrtFileName_sanitizesAndAddsEnUsExtension() {
-        assertEquals("my_interview_clip.en-US.srt", SrtFormatter.suggestedSrtFileName("my interview clip.mp4"))
-        assertEquals("captions.en-US.srt", SrtFormatter.suggestedSrtFileName(null))
+    fun suggestedSrtFileName_sanitizesAndUsesDetectedLanguage() {
+        assertEquals("my_interview_clip.srt", SrtFormatter.suggestedSrtFileName("my interview clip.mp4"))
+        assertEquals("my_interview_clip.bn.srt", SrtFormatter.suggestedSrtFileName("my interview clip.mp4", "bn"))
+        assertEquals("captions.srt", SrtFormatter.suggestedSrtFileName(null, "auto"))
     }
 }

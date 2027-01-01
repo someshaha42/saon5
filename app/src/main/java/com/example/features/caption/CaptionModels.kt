@@ -162,7 +162,6 @@ data class CaptionJobResult(
     val detectedLanguageCode: String,
     val detectedLanguageName: String,
     val languageProbability: Float,
-    val translatedToEnglish: Boolean,
     val segments: List<CaptionSegment>,
     val srtContent: String,
     val sourceName: String,

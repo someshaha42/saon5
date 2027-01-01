@@ -55,9 +55,9 @@ object WhisperNativeBridge {
     external fun nativeClearCancel()
 
     /**
-     * Detects spoken language automatically, transcribes English directly, or translates
-     * non-English speech to English. Returns a JSON payload string containing status,
-     * detected language metadata, and timestamped segments.
+     * Detects spoken language automatically and transcribes speech verbatim in the
+     * detected language with no translation. Returns a JSON payload string containing
+     * status, detected language metadata, and timestamped segments.
      */
     external fun nativeProcessAudio(
         ctxPtr: Long,

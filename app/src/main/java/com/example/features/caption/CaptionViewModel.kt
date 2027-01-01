@@ -312,7 +312,7 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
         if (srtOutput.isBlank()) return
         val clipboard = getApplication<Application>()
             .getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-        clipboard.setPrimaryClip(ClipData.newPlainText("English SRT Captions", srtOutput))
+        clipboard.setPrimaryClip(ClipData.newPlainText("SRT Captions", srtOutput))
         _uiState.update { it.copy(statusMessage = "SRT copied to clipboard.") }
     }
 

@@ -240,7 +240,7 @@ Java_com_example_features_caption_WhisperNativeBridge_nativeInitContext(
     if (!whisper_is_multilingual(ctx)) {
         LOGE("Loaded Whisper model is NOT multilingual; rejecting English-only model");
         whisper_free(ctx);
-        set_last_error("This model is English-only. Use the multilingual ggml-small.bin model for automatic language detection and translation.");
+        set_last_error("This model is English-only. Use the multilingual ggml-small.bin model for automatic language detection and transcription.");
         return -1L; // sentinel: incompatible non-multilingual model
     }
 
@@ -399,31 +399,27 @@ Java_com_example_features_caption_WhisperNativeBridge_nativeProcessAudio(
 
     const char * detected_code_c = whisper_lang_str(detected_lang_id);
     const char * detected_name_c = whisper_lang_str_full(detected_lang_id);
-    const std::string detected_code = detected_code_c ? detected_code_c : "en";
-    const std::string detected_name = detected_name_c ? detected_name_c : detected_code;
+    const std::string detected_code = (detected_code_c && std::strlen(detected_code_c) > 0) ? detected_code_c : "auto";
+    const std::string detected_name = (detected_name_c && std::strlen(detected_name_c) > 0) ? detected_name_c : detected_code;
     const float detected_prob = (detected_lang_id >= 0 && detected_lang_id < static_cast<int>(lang_probs.size()))
         ? lang_probs[detected_lang_id]
         : 0.0f;
 
-    const bool is_english = (detected_code == "en");
-    const bool should_translate = !is_english;
-
-    LOGI("Detected language: %s (%s) prob=%.3f -> mode=%s",
+    LOGI("Detected language: %s (%s) prob=%.3f -> mode=direct-transcribe",
          detected_code.c_str(),
          detected_name.c_str(),
-         detected_prob,
-         should_translate ? "translate-to-en" : "direct-en-transcribe");
+         detected_prob);
 
     emit_progress(
         cb_state,
         16,
-        should_translate ? "Translating speech to English…" : "Transcribing English speech…"
+        "Transcribing speech…"
     );
 
-    // Step 2: Run full Whisper inference with exact timestamps
+    // Step 2: Run full Whisper inference verbatim in the detected spoken language (no translation)
     struct whisper_full_params wparams = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
     wparams.n_threads = n_threads;
-    wparams.translate = should_translate;
+    wparams.translate = false;
     wparams.detect_language = false;
     wparams.language = detected_code.c_str();
     wparams.no_context = true;
@@ -462,7 +458,7 @@ Java_com_example_features_caption_WhisperNativeBridge_nativeProcessAudio(
         << ",\"detectedLanguage\":\"" << json_escape(detected_code.c_str()) << "\""
         << ",\"detectedLanguageName\":\"" << json_escape(detected_name.c_str()) << "\""
         << ",\"languageProbability\":" << detected_prob
-        << ",\"translated\":" << (should_translate ? "true" : "false")
+        << ",\"translated\":false"
         << ",\"segments\":[";
 
     bool first = true;

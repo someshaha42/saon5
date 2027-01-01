@@ -56,9 +56,9 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
- * Offline English Caption Screen powered by the locally integrated official whisper.cpp + GGML CPU engine.
+ * Offline Caption Screen powered by the locally integrated official whisper.cpp + GGML CPU engine.
  * Extracts audio directly from the currently selected VIDEO or AUDIO layer in the editor timeline —
- * no separate audio import required.
+ * no separate audio import required. Transcribes directly in the spoken language with no translation.
  */
 @Composable
 fun CaptionScreen(
@@ -258,7 +258,10 @@ fun CaptionScreen(
                             result = successResult,
                             onDownloadSrt = {
                                 srtSaveLauncher.launch(
-                                    SrtFormatter.suggestedSrtFileName(successResult.sourceName)
+                                    SrtFormatter.suggestedSrtFileName(
+                                        audioFileName = successResult.sourceName,
+                                        languageCode = successResult.detectedLanguageCode
+                                    )
                                 )
                             },
                             onCopySrt = onCopySrt
@@ -866,11 +869,7 @@ private fun CaptionResultsHeaderCard(
 ) {
     val palette = LocalS5Palette.current
     val probPct = (result.languageProbability * 100f).roundToInt().coerceIn(0, 100)
-    val modeLabel = if (result.translatedToEnglish) {
-        stringResource(R.string.caption_mode_translated)
-    } else {
-        stringResource(R.string.caption_mode_transcribed)
-    }
+    val modeLabel = stringResource(R.string.caption_mode_transcribed)
 
     Column(
         modifier = Modifier
