@@ -222,6 +222,7 @@ object AppIcons {
         val importModel: ImageVector = Icons.Rounded.FolderOpen
         val separation: ImageVector = Icons.Rounded.Layers
         val noiseRemove: ImageVector = Icons.Rounded.AutoFixHigh
+        val enhanceSpeech: ImageVector = Icons.Rounded.AutoAwesome
         val export: ImageVector = Icons.Rounded.Save
         val exportedCheck: ImageVector = Icons.Rounded.CheckCircle
         val audioFile: ImageVector = Icons.Rounded.AudioFile

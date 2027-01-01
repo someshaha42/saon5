@@ -200,6 +200,7 @@ object AudioToolSessionManager {
         val requiredReady = when (taskType) {
             AudioTaskType.SEPARATION -> current.manifest.separation.isReady
             AudioTaskType.NOISE_REMOVE -> current.manifest.noiseRemover.isReady
+            AudioTaskType.ENHANCE_SPEECH -> true // Built-in DeepFilterNet3 INT8 assets
         }
         if (!requiredReady) return
         if (!isJobRunning.compareAndSet(false, true)) return
@@ -208,6 +209,7 @@ object AudioToolSessionManager {
         val stageLabel = when (taskType) {
             AudioTaskType.SEPARATION -> "Preparing Audio Separation…"
             AudioTaskType.NOISE_REMOVE -> "Preparing Noise Removal…"
+            AudioTaskType.ENHANCE_SPEECH -> "Preparing Speech Enhancement…"
         }
         _state.update {
             it.copy(

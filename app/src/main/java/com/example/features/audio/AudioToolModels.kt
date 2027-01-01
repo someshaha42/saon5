@@ -40,7 +40,8 @@ enum class AudioInputSourceType {
 @Serializable
 enum class AudioTaskType {
     SEPARATION,
-    NOISE_REMOVE
+    NOISE_REMOVE,
+    ENHANCE_SPEECH
 }
 
 @Serializable
@@ -147,4 +148,7 @@ data class AudioToolSessionState(
 
     val canGenerateNoiseRemove: Boolean
         get() = manifest.noiseRemover.isReady && selectedInput != null && !isBusy
+
+    val canGenerateEnhanceSpeech: Boolean
+        get() = selectedInput != null && !isBusy
 }

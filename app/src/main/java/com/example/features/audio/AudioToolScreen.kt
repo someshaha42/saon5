@@ -122,7 +122,7 @@ fun AudioToolScreen(
     val importingJob = state.jobState as? AudioJobState.Importing
     val processingJob = state.jobState as? AudioJobState.Processing
     val errorJob = state.jobState as? AudioJobState.Error
-    val anyModelReady = state.manifest.separation.isReady || state.manifest.noiseRemover.isReady
+    val anyModelReady = true // DeepFilterNet3 INT8 is built in and always ready offline
 
     Column(
         modifier = Modifier
@@ -291,6 +291,7 @@ fun AudioToolScreen(
                         isBusy = state.isBusy,
                         canGenerateSeparation = state.canGenerateSeparation,
                         canGenerateNoiseRemove = state.canGenerateNoiseRemove,
+                        canGenerateEnhanceSpeech = state.canGenerateEnhanceSpeech,
                         processingJob = processingJob,
                         onPickVideo = {
                             videoPicker.launch(
@@ -309,6 +310,9 @@ fun AudioToolScreen(
                         },
                         onGenerateNoiseRemove = {
                             AudioToolSessionManager.startGenerate(context, AudioTaskType.NOISE_REMOVE)
+                        },
+                        onGenerateEnhanceSpeech = {
+                            AudioToolSessionManager.startGenerate(context, AudioTaskType.ENHANCE_SPEECH)
                         }
                     )
                 }
@@ -435,11 +439,13 @@ private fun AudioInputAndGenerateCard(
     isBusy: Boolean,
     canGenerateSeparation: Boolean,
     canGenerateNoiseRemove: Boolean,
+    canGenerateEnhanceSpeech: Boolean,
     processingJob: AudioJobState.Processing?,
     onPickVideo: () -> Unit,
     onOpenMusic: () -> Unit,
     onGenerateSeparation: () -> Unit,
-    onGenerateNoiseRemove: () -> Unit
+    onGenerateNoiseRemove: () -> Unit,
+    onGenerateEnhanceSpeech: () -> Unit
 ) {
     val palette = LocalS5Palette.current
 
@@ -689,6 +695,33 @@ private fun AudioInputAndGenerateCard(
             Spacer(Modifier.width(8.dp))
             Text(
                 text = stringResource(R.string.audio_generate_noise),
+                fontFamily = InterFont,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 14.sp
+            )
+        }
+
+        Button(
+            onClick = onGenerateEnhanceSpeech,
+            enabled = canGenerateEnhanceSpeech,
+            shape = RoundedCornerShape(12.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = palette.accentBlue,
+                contentColor = palette.onPrimaryAction
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 50.dp)
+                .testTag("audio_generate_enhance_speech_button")
+        ) {
+            Icon(
+                imageVector = AppIcons.AudioTool.enhanceSpeech,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = stringResource(R.string.audio_generate_enhance_speech),
                 fontFamily = InterFont,
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 14.sp

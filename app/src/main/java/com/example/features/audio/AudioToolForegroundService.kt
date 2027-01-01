@@ -47,26 +47,30 @@ class AudioToolForegroundService : Service() {
         val startTitle = when (taskType) {
             AudioTaskType.SEPARATION -> "Audio Separation"
             AudioTaskType.NOISE_REMOVE -> "Noise Remover"
+            AudioTaskType.ENHANCE_SPEECH -> "Enhanced Speech"
         }
         startForeground(NOTIFICATION_ID, buildNotification(startTitle, "Starting…", 2))
 
         scope.launch {
             try {
                 val mm = AudioToolSessionManager.getModelManager(applicationContext)
-                val role = when (taskType) {
-                    AudioTaskType.SEPARATION -> AudioModelRole.SEPARATION
-                    AudioTaskType.NOISE_REMOVE -> AudioModelRole.NOISE_REMOVER
-                }
-                val modelFile = mm.getModelFile(role)
-                    ?: throw IllegalStateException("${AudioToolModelManager.roleDisplayName(role)} model is not imported yet.")
-
                 val targetRate = when (taskType) {
                     AudioTaskType.SEPARATION -> AudioToolSpec.HTDEMUCS_SAMPLE_RATE
                     AudioTaskType.NOISE_REMOVE -> AudioToolSpec.DPDFNET_SAMPLE_RATE
+                    AudioTaskType.ENHANCE_SPEECH -> AudioToolSpec.DPDFNET_SAMPLE_RATE
                 }
                 val targetChannels = when (taskType) {
                     AudioTaskType.SEPARATION -> AudioToolSpec.HTDEMUCS_CHANNELS
                     AudioTaskType.NOISE_REMOVE -> AudioToolSpec.DPDFNET_CHANNELS
+                    AudioTaskType.ENHANCE_SPEECH -> AudioToolSpec.DPDFNET_CHANNELS
+                }
+
+                val modelFile = when (taskType) {
+                    AudioTaskType.SEPARATION -> mm.getModelFile(AudioModelRole.SEPARATION)
+                        ?: throw IllegalStateException("${AudioToolModelManager.roleDisplayName(AudioModelRole.SEPARATION)} model is not imported yet.")
+                    AudioTaskType.NOISE_REMOVE -> mm.getModelFile(AudioModelRole.NOISE_REMOVER)
+                        ?: throw IllegalStateException("${AudioToolModelManager.roleDisplayName(AudioModelRole.NOISE_REMOVER)} model is not imported yet.")
+                    AudioTaskType.ENHANCE_SPEECH -> null // Built-in DeepFilterNet3 INT8 assets
                 }
 
                 val decodeStage = "Extracting audio (${targetRate / 1000.0} kHz)…"
@@ -89,10 +93,9 @@ class AudioToolForegroundService : Service() {
                     )
                 }
 
-                val engine = AudioInferenceEngine()
                 val engineResult = when (taskType) {
-                    AudioTaskType.SEPARATION -> engine.runSeparation(
-                        modelFile = modelFile,
+                    AudioTaskType.SEPARATION -> AudioInferenceEngine().runSeparation(
+                        modelFile = modelFile!!,
                         decoded = decoded,
                         outputDir = mm.getResultsDir(),
                         jobId = jobId
@@ -102,8 +105,18 @@ class AudioToolForegroundService : Service() {
                         )
                         updateNotification(startTitle, stage, pct)
                     }
-                    AudioTaskType.NOISE_REMOVE -> engine.runNoiseRemove(
-                        modelFile = modelFile,
+                    AudioTaskType.NOISE_REMOVE -> AudioInferenceEngine().runNoiseRemove(
+                        modelFile = modelFile!!,
+                        decoded = decoded,
+                        outputDir = mm.getResultsDir(),
+                        jobId = jobId
+                    ) { pct, stage, curPss, peakPss ->
+                        AudioToolSessionManager.updateProcessingProgress(
+                            jobId, taskType, pct, stage, sourceLabel, curPss, peakPss
+                        )
+                        updateNotification(startTitle, stage, pct)
+                    }
+                    AudioTaskType.ENHANCE_SPEECH -> DeepFilterNet3Engine(applicationContext).runEnhanceSpeech(
                         decoded = decoded,
                         outputDir = mm.getResultsDir(),
                         jobId = jobId
@@ -136,6 +149,7 @@ class AudioToolForegroundService : Service() {
                 val banner = when (taskType) {
                     AudioTaskType.SEPARATION -> "Separated into ${items.size} stems (native 44.1 kHz WAV)."
                     AudioTaskType.NOISE_REMOVE -> "Noise removed (native 48 kHz WAV)."
+                    AudioTaskType.ENHANCE_SPEECH -> "Speech enhanced with DeepFilterNet3 (48 kHz WAV)."
                 }
                 AudioToolSessionManager.completeJob(applicationContext, items, banner)
             } catch (t: Throwable) {

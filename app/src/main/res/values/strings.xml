@@ -234,6 +234,7 @@
     <string name="audio_input_empty">Pick a Video from Gallery or select Music from your device.</string>
     <string name="audio_generate_separation">Generate Audio Separation</string>
     <string name="audio_generate_noise">Generate Noise Remove</string>
+    <string name="audio_generate_enhance_speech">Generate Enhanced Speech</string>
     <string name="audio_results_title">Generated Audio</string>
     <string name="audio_results_empty">Separated stems and denoised audio will appear here ready for direct WAV export.</string>
     <string name="audio_export">Export</string>
