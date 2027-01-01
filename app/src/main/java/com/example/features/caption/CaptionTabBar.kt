@@ -34,10 +34,10 @@ import com.example.ui.icons.AppIcons
 import com.example.ui.theme.InterFont
 import com.example.ui.theme.LocalS5Palette
 
-enum class PrimaryTab { HOME, CAPTION, REMOVER }
+enum class PrimaryTab { HOME, CAPTION, REMOVER, ERASER }
 
 /**
- * Clean 3-tab bottom navigation bar shared by Home, Caption, and Remover screens.
+ * Clean 4-tab bottom navigation bar shared by Home, Caption, Remover, and Eraser screens.
  * Matches S5 Editor's crisp flat bar aesthetic and guarantees 48.dp+ touch targets.
  */
 @Composable
@@ -46,6 +46,7 @@ fun PrimaryBottomTabBar(
     onSelectHome: () -> Unit,
     onSelectCaption: () -> Unit,
     onSelectRemover: () -> Unit = {},
+    onSelectEraser: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val palette = LocalS5Palette.current
@@ -63,8 +64,8 @@ fun PrimaryBottomTabBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(60.dp)
-                .padding(horizontal = 12.dp),
+                .height(62.dp)
+                .padding(horizontal = 6.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -92,6 +93,14 @@ fun PrimaryBottomTabBar(
                 onClick = onSelectRemover,
                 modifier = Modifier.weight(1f)
             )
+            PrimaryTabItem(
+                icon = AppIcons.Eraser.brush,
+                label = stringResource(R.string.nav_eraser),
+                selected = activeTab == PrimaryTab.ERASER,
+                testTag = "nav_tab_eraser",
+                onClick = onSelectEraser,
+                modifier = Modifier.weight(1f)
+            )
         }
     }
 }
@@ -112,7 +121,7 @@ private fun PrimaryTabItem(
 
     Box(
         modifier = modifier
-            .height(52.dp)
+            .height(54.dp)
             .clip(RoundedCornerShape(14.dp))
             .clickable(
                 interactionSource = interactionSource,
@@ -122,27 +131,27 @@ private fun PrimaryTabItem(
             .testTag(testTag),
         contentAlignment = Alignment.Center
     ) {
-        Row(
+        Column(
             modifier = Modifier
-                .clip(RoundedCornerShape(20.dp))
+                .clip(RoundedCornerShape(16.dp))
                 .background(pillBg)
-                .padding(horizontal = 18.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
+                .padding(horizontal = 12.dp, vertical = 5.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = label,
                 tint = fg,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(19.dp)
             )
-            Spacer(Modifier.width(7.dp))
+            Spacer(Modifier.height(2.dp))
             Text(
                 text = label,
                 color = fg,
                 fontFamily = InterFont,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                fontSize = 13.sp,
+                fontSize = 11.sp,
                 maxLines = 1
             )
         }

@@ -112,7 +112,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
 
-enum class AppRoute { HOME, EDITOR, SETTINGS, CAPTION, REMOVER }
+enum class AppRoute { HOME, EDITOR, SETTINGS, CAPTION, REMOVER, ERASER }
 enum class SortOrder(val label: String) {
     DATE_MODIFIED("Date Modified"),
     NAME_AZ("Name (A-Z)"),
@@ -511,6 +511,30 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun closeRemover() {
         val target = if (removerReturnRoute == AppRoute.EDITOR && _uiState.value.activeProjectId != null) {
+            AppRoute.EDITOR
+        } else {
+            AppRoute.HOME
+        }
+        _uiState.update { it.copy(route = target) }
+    }
+
+    private var eraserReturnRoute: AppRoute = AppRoute.HOME
+    private val _eraserFromEditor = MutableStateFlow(false)
+    val eraserFromEditor: StateFlow<Boolean> = _eraserFromEditor.asStateFlow()
+
+    fun openEraser() {
+        stopPlayback()
+        val current = _uiState.value.route
+        if (current != AppRoute.ERASER) {
+            val fromEditor = current == AppRoute.EDITOR && _uiState.value.activeProjectId != null
+            eraserReturnRoute = if (fromEditor) AppRoute.EDITOR else AppRoute.HOME
+            _eraserFromEditor.value = fromEditor
+        }
+        _uiState.update { it.copy(route = AppRoute.ERASER) }
+    }
+
+    fun closeEraser() {
+        val target = if (eraserReturnRoute == AppRoute.EDITOR && _uiState.value.activeProjectId != null) {
             AppRoute.EDITOR
         } else {
             AppRoute.HOME

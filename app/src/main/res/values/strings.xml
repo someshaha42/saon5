@@ -198,4 +198,25 @@
     <string name="cd_remover_back">Back from Remover</string>
     <string name="cd_remover_save_result">Save transparent PNG to Gallery</string>
     <string name="cd_remover_saved_result">Saved to Gallery</string>
+    <string name="nav_eraser">Eraser</string>
+    <string name="eraser_title">Eraser</string>
+    <string name="eraser_badge_offline">LaMa • Offline</string>
+    <string name="eraser_pick_image">Pick Image</string>
+    <string name="eraser_import_model">Import Model</string>
+    <string name="eraser_replace_model">Replace Model</string>
+    <string name="eraser_start_erase">Start Erase</string>
+    <string name="eraser_brush_size">Brush Size</string>
+    <string name="eraser_undo">Undo</string>
+    <string name="eraser_clear_mask">Clear</string>
+    <string name="eraser_model_title">LaMa Inpainting Model</string>
+    <string name="eraser_model_missing_hint">Download lama_fp32.onnx manually and import it offline from storage. Not bundled in source code.</string>
+    <string name="eraser_empty_preview">Pick an image from your gallery, then paint over the object to erase.</string>
+    <string name="eraser_results_title">Erased Results</string>
+    <string name="eraser_empty_results">Cleaned images will appear here with Save and Continue Editing actions.</string>
+    <string name="eraser_use_as_canvas">Use Again</string>
+    <string name="eraser_notification_channel">Object Eraser</string>
+    <string name="eraser_notification_title">Eraser Processing</string>
+    <string name="cd_eraser_back">Back from Eraser</string>
+    <string name="cd_eraser_save_result">Save erased image to Gallery</string>
+    <string name="cd_eraser_saved_result">Saved to Gallery</string>
 </resources>

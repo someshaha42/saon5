@@ -92,6 +92,7 @@ fun RemoverScreen(
     showBottomTabBar: Boolean,
     onSelectHomeTab: () -> Unit,
     onSelectCaptionTab: () -> Unit,
+    onSelectEraserTab: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -694,7 +695,8 @@ fun RemoverScreen(
                 activeTab = PrimaryTab.REMOVER,
                 onSelectHome = onSelectHomeTab,
                 onSelectCaption = onSelectCaptionTab,
-                onSelectRemover = {}
+                onSelectRemover = {},
+                onSelectEraser = onSelectEraserTab
             )
         }
     }

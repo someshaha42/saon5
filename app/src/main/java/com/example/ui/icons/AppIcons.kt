@@ -203,4 +203,15 @@ object AppIcons {
         val video: ImageVector = Icons.Rounded.Videocam
         val notice: ImageVector = Icons.Rounded.VerifiedUser
     }
+
+    object Eraser {
+        val brush: ImageVector = Icons.Rounded.Brush
+        val clear: ImageVector = Icons.Rounded.AutoFixOff
+        val undo: ImageVector = Icons.AutoMirrored.Rounded.Undo
+        val photo: ImageVector = Icons.Rounded.PhotoLibrary
+        val importModel: ImageVector = Icons.Rounded.FolderOpen
+        val save: ImageVector = Icons.Rounded.Save
+        val savedCheck: ImageVector = Icons.Rounded.CheckCircle
+        val useAgain: ImageVector = Icons.Rounded.Refresh
+    }
 }
