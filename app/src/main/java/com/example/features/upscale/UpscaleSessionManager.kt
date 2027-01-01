@@ -141,8 +141,13 @@ object UpscaleSessionManager {
         val snap = _state.value
         val image = snap.selectedImage
         if (!snap.modelInfo.isReady) {
-            _state.update { it.copy(statusBanner = "Import realesrgan_x4plus.onnx from your file manager first.") }
-            return false
+            val builtIn = modelManager?.loadModelInfo()
+            if (builtIn?.isReady == true) {
+                _state.update { it.copy(modelInfo = builtIn) }
+            } else {
+                _state.update { it.copy(statusBanner = "Built-in Real-ESRGAN model is unavailable. You can import an ONNX model manually.") }
+                return false
+            }
         }
         if (image == null) {
             _state.update { it.copy(statusBanner = "Pick an image from your gallery first.") }

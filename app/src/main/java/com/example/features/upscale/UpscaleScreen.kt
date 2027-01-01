@@ -629,7 +629,11 @@ private fun UpscaleModelCard(
                     .padding(horizontal = 9.dp, vertical = 4.dp)
             ) {
                 Text(
-                    text = if (modelInfo.isReady) "Ready" else "Missing",
+                    text = when {
+                        modelInfo.isBuiltIn -> "Built-in"
+                        modelInfo.isReady -> "Ready"
+                        else -> "Missing"
+                    },
                     color = badgeFg,
                     fontFamily = JetBrainsMonoFont,
                     fontWeight = FontWeight.SemiBold,

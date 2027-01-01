@@ -97,7 +97,7 @@ class UpscaleForegroundService : Service() {
             val modelFile = mgr.getModelFile() ?: run {
                 UpscaleSessionManager.onProcessingError(
                     "Model Missing",
-                    "Import realesrgan_x4plus.onnx from your file manager first."
+                    "Could not load the built-in Real-ESRGAN General x4v3 model."
                 )
                 return
             }

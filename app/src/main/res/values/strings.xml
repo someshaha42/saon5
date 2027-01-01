@@ -260,8 +260,8 @@
     <string name="upscale_import_model">Import Model</string>
     <string name="upscale_replace_model">Replace Model</string>
     <string name="upscale_start_generate">Upscale 4× Image</string>
-    <string name="upscale_model_title">Real-ESRGAN x4plus Model</string>
-    <string name="upscale_model_missing_hint">Import realesrgan_x4plus.onnx (or ZIP) offline from your file manager. Not bundled in source code.</string>
+    <string name="upscale_model_title">Real-ESRGAN General x4v3 Model</string>
+    <string name="upscale_model_missing_hint">Built-in model ready for offline 4× upscaling. You can optionally replace it with another ONNX model.</string>
     <string name="upscale_empty_preview">Pick an image from your system gallery to preview and upscale 4×.</string>
     <string name="upscale_results_title">Upscaled Results</string>
     <string name="upscale_empty_results">4× upscaled PNG images will appear here with Save to Gallery.</string>

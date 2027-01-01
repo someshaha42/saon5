@@ -35,6 +35,12 @@ class UpscaleModelManager(private val context: Context) {
     private val storedModelFile: File
         get() = File(modelDir, UpscaleSpec.MODEL_FILE_NAME)
 
+    private val builtInOnnxFile: File
+        get() = File(modelDir, UpscaleSpec.BUILTIN_ONNX_NAME)
+
+    private val builtInDataFile: File
+        get() = File(modelDir, UpscaleSpec.BUILTIN_DATA_NAME)
+
     private val metaFile: File
         get() = File(modelDir, UpscaleSpec.MODEL_META_FILE_NAME)
 
@@ -44,36 +50,95 @@ class UpscaleModelManager(private val context: Context) {
     private val resultsMetaFile: File
         get() = File(resultsDir, UpscaleSpec.RESULTS_META_FILE_NAME)
 
+    /**
+     * Extracts the bundled Real-ESRGAN General x4v3 graph (`real_esrgan_general_x4v3.onnx`),
+     * external weights sidecar (`real_esrgan_general_x4v3.data`), and `metadata.json`
+     * into `filesDir/upscale_realesrgan/` so ONNX Runtime can load them side-by-side offline.
+     */
+    fun ensureBuiltInModelExtracted(): File? {
+        return runCatching {
+            val names = listOf(
+                UpscaleSpec.BUILTIN_ONNX_NAME,
+                UpscaleSpec.BUILTIN_DATA_NAME,
+                UpscaleSpec.BUILTIN_META_NAME
+            )
+            names.forEach { name ->
+                val assetPath = "${UpscaleSpec.BUILTIN_ASSET_DIR}/$name"
+                val dest = File(modelDir, name)
+                val expectedSize = runCatching {
+                    context.assets.openFd(assetPath).use { it.length }
+                }.getOrDefault(-1L)
+                val needsCopy = !dest.exists() || dest.length() == 0L ||
+                    (expectedSize > 0L && dest.length() != expectedSize)
+                if (needsCopy) {
+                    val tmp = File(modelDir, "$name.tmp")
+                    if (tmp.exists()) tmp.delete()
+                    context.assets.open(assetPath).use { input ->
+                        FileOutputStream(tmp).use { output ->
+                            input.copyTo(output, bufferSize = 256 * 1024)
+                        }
+                    }
+                    if (dest.exists()) dest.delete()
+                    if (!tmp.renameTo(dest)) {
+                        tmp.copyTo(dest, overwrite = true)
+                        tmp.delete()
+                    }
+                }
+            }
+            if (builtInOnnxFile.exists() && builtInOnnxFile.length() > 0L &&
+                builtInDataFile.exists() && builtInDataFile.length() > 0L
+            ) {
+                builtInOnnxFile
+            } else {
+                null
+            }
+        }.getOrNull()
+    }
+
     fun loadModelInfo(): UpscaleModelInfo {
         val file = storedModelFile
-        if (!file.exists() || file.length() <= 0L) {
-            return UpscaleModelInfo(isReady = false)
-        }
-        val persisted = runCatching {
-            if (!metaFile.exists()) return@runCatching null
-            json.decodeFromString<UpscaleModelInfo>(metaFile.readText(Charsets.UTF_8))
-        }.getOrNull()
+        if (file.exists() && file.length() > 0L) {
+            val persisted = runCatching {
+                if (!metaFile.exists()) return@runCatching null
+                json.decodeFromString<UpscaleModelInfo>(metaFile.readText(Charsets.UTF_8))
+            }.getOrNull()
 
-        return if (persisted != null) {
-            persisted.copy(
-                isReady = true,
-                storedFilePath = file.absolutePath,
-                sizeBytes = file.length()
-            )
-        } else {
-            UpscaleModelInfo(
-                isReady = true,
-                originalFileName = UpscaleSpec.MODEL_FILE_NAME,
-                storedFilePath = file.absolutePath,
-                sizeBytes = file.length(),
-                importedAtMillis = file.lastModified()
-            )
+            return if (persisted != null) {
+                persisted.copy(
+                    isReady = true,
+                    isBuiltIn = false,
+                    storedFilePath = file.absolutePath,
+                    sizeBytes = file.length()
+                )
+            } else {
+                UpscaleModelInfo(
+                    isReady = true,
+                    isBuiltIn = false,
+                    originalFileName = UpscaleSpec.MODEL_FILE_NAME,
+                    storedFilePath = file.absolutePath,
+                    sizeBytes = file.length(),
+                    importedAtMillis = file.lastModified()
+                )
+            }
         }
+
+        val builtIn = ensureBuiltInModelExtracted() ?: return UpscaleModelInfo(isReady = false)
+        val totalBytes = builtIn.length() + builtInDataFile.length()
+        return UpscaleModelInfo(
+            isReady = true,
+            isBuiltIn = true,
+            originalFileName = UpscaleSpec.BUILTIN_DISPLAY_NAME,
+            storedFilePath = builtIn.absolutePath,
+            sizeBytes = totalBytes,
+            tensorSignature = UpscaleSpec.BUILTIN_TENSOR_SIGNATURE,
+            importedAtMillis = builtIn.lastModified()
+        )
     }
 
     fun getModelFile(): File? {
         val f = storedModelFile
-        return if (f.exists() && f.length() > 0L) f else null
+        if (f.exists() && f.length() > 0L) return f
+        return ensureBuiltInModelExtracted()
     }
 
     fun createOutputPngFile(id: String): File = File(resultsDir, "upscale_$id.png")
