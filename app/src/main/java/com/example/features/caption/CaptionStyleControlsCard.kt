@@ -1,5 +1,6 @@
 package com.example.features.caption
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -7,14 +8,21 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -62,13 +70,14 @@ private enum class CaptionPopoverTarget {
 }
 
 /**
- * Caption Style Card with 3 tabs:
+ * Caption Style Card with 4 tabs:
  * - Style: Row View (Sentence/Word), Highlight (ON/OFF background-only locked to WORD level
  *          + existing UnifiedColorButton + Background arrow popup for Radius & Size)
  * - Color: Text Color, Shadow, Stroke — each with independent ON/OFF toggle + anchored floating popover
  *          opened strictly when tapping the row label/arrow (NOT when toggling the switch).
  * - Font: System Font default + importable custom .ttf/.otf/.ttc fonts with automatic
  *         script/glyph fallback to System Font preserving weight and slant.
+ * - Motion: None + 10 caption animation styles synced between live preview and exported MP4.
  */
 @Composable
 fun CaptionStyleControlsCard(
@@ -116,7 +125,7 @@ fun CaptionStyleControlsCard(
             )
         }
 
-        // Top tabs: Style | Color | Font
+        // Top tabs: Style | Color | Font | Motion
         CaptionSegmentedSelector(
             options = listOf(
                 SegmentedOption(
@@ -133,10 +142,16 @@ fun CaptionStyleControlsCard(
                     value = CaptionStyleTab.FONT,
                     label = stringResource(R.string.caption_tab_font),
                     testTag = "caption_tab_font"
+                ),
+                SegmentedOption(
+                    value = CaptionStyleTab.ANIMATION,
+                    label = stringResource(R.string.caption_tab_animation),
+                    testTag = "caption_tab_animation"
                 )
             ),
             selectedValue = activeTab,
-            onSelect = { activeTab = it }
+            onSelect = { activeTab = it },
+            labelFontSizeSp = 12
         )
 
         when (activeTab) {
@@ -172,6 +187,16 @@ fun CaptionStyleControlsCard(
                     onImportFontClick = onImportFontClick,
                     onSelectFont = onSelectFont,
                     onDeleteFont = onDeleteFont
+                )
+            }
+
+            CaptionStyleTab.ANIMATION -> {
+                AnimationTabContent(
+                    selectedStyle = styleSettings.animationStyle,
+                    highlightColorArgb = styleSettings.highlightColorArgb,
+                    onSelectAnimation = { style ->
+                        onUpdateStyleSettings { it.copy(animationStyle = style) }
+                    }
                 )
             }
         }
@@ -732,6 +757,346 @@ private fun CaptionFloatingOptionRow(
     }
 }
 
+@Composable
+private fun AnimationTabContent(
+    selectedStyle: CaptionAnimationStyle,
+    highlightColorArgb: Long,
+    onSelectAnimation: (CaptionAnimationStyle) -> Unit
+) {
+    val palette = LocalS5Palette.current
+    val accentPreviewColor = remember(highlightColorArgb) { Color(highlightColorArgb.toInt()) }
+    val presets = remember {
+        CaptionAnimationStyle.entries.filter { it != CaptionAnimationStyle.NONE }
+    }
+    val presetRows = remember(presets) { presets.chunked(2) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            text = stringResource(R.string.caption_animation_hint),
+            color = palette.textSecondary,
+            fontFamily = InterFont,
+            fontSize = 11.sp,
+            lineHeight = 16.sp
+        )
+
+        // Full-width Classic Static ("None") option
+        CaptionAnimationPresetCard(
+            style = CaptionAnimationStyle.NONE,
+            isSelected = selectedStyle == CaptionAnimationStyle.NONE,
+            accentPreviewColor = accentPreviewColor,
+            onClick = { onSelectAnimation(CaptionAnimationStyle.NONE) },
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        // Balanced 5 x 2 grid for all 10 motion styles
+        presetRows.forEach { pair ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                pair.forEach { style ->
+                    CaptionAnimationPresetCard(
+                        style = style,
+                        isSelected = selectedStyle == style,
+                        accentPreviewColor = accentPreviewColor,
+                        onClick = { onSelectAnimation(style) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                if (pair.size == 1) {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CaptionAnimationPresetCard(
+    style: CaptionAnimationStyle,
+    isSelected: Boolean,
+    accentPreviewColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalS5Palette.current
+    val (titleRes, hintRes) = captionAnimationStrings(style)
+    val borderColor = if (isSelected) palette.accentBlue else palette.borderSubtle
+    val containerColor = if (isSelected) palette.accentBlueSurface else palette.cardRecessed
+
+    Row(
+        modifier = modifier
+            .height(58.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(containerColor)
+            .border(
+                width = if (isSelected) 1.5.dp else 1.dp,
+                color = borderColor,
+                shape = RoundedCornerShape(12.dp)
+            )
+            .clickable(role = Role.RadioButton, onClick = onClick)
+            .semantics { selected = isSelected }
+            .padding(horizontal = 10.dp)
+            .testTag("caption_anim_${style.id}"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        AnimationStyleMiniGlyph(
+            style = style,
+            primaryColor = if (isSelected) palette.accentBlue else palette.textPrimary,
+            highlightColor = accentPreviewColor,
+            mutedColor = palette.textSecondary.copy(alpha = 0.45f),
+            badgeBg = palette.cardElevated
+        )
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = stringResource(titleRes),
+                color = palette.textPrimary,
+                fontFamily = InterFont,
+                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = stringResource(hintRes),
+                color = palette.textSecondary,
+                fontFamily = InterFont,
+                fontSize = 10.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        if (isSelected) {
+            Icon(
+                imageVector = AppIcons.Common.checkCircle,
+                contentDescription = null,
+                tint = palette.accentBlue,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun AnimationStyleMiniGlyph(
+    style: CaptionAnimationStyle,
+    primaryColor: Color,
+    highlightColor: Color,
+    mutedColor: Color,
+    badgeBg: Color
+) {
+    Box(
+        modifier = Modifier
+            .size(34.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(badgeBg),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.size(22.dp)) {
+            val w = size.width
+            val h = size.height
+            val cy = h * 0.5f
+
+            when (style) {
+                CaptionAnimationStyle.NONE -> {
+                    drawLine(
+                        color = primaryColor,
+                        start = Offset(w * 0.14f, cy),
+                        end = Offset(w * 0.86f, cy),
+                        strokeWidth = 2.6.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                }
+
+                CaptionAnimationStyle.TYPEWRITER -> {
+                    drawLine(
+                        color = primaryColor,
+                        start = Offset(w * 0.12f, cy),
+                        end = Offset(w * 0.62f, cy),
+                        strokeWidth = 2.4.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                    drawLine(
+                        color = highlightColor,
+                        start = Offset(w * 0.74f, h * 0.24f),
+                        end = Offset(w * 0.74f, h * 0.76f),
+                        strokeWidth = 2.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                }
+
+                CaptionAnimationStyle.WORD_BUILD -> {
+                    drawRoundRect(
+                        color = primaryColor,
+                        topLeft = Offset(w * 0.08f, h * 0.38f),
+                        size = Size(w * 0.26f, h * 0.24f),
+                        cornerRadius = CornerRadius(2.dp.toPx())
+                    )
+                    drawRoundRect(
+                        color = primaryColor.copy(alpha = 0.65f),
+                        topLeft = Offset(w * 0.40f, h * 0.38f),
+                        size = Size(w * 0.24f, h * 0.24f),
+                        cornerRadius = CornerRadius(2.dp.toPx())
+                    )
+                    drawRoundRect(
+                        color = mutedColor,
+                        topLeft = Offset(w * 0.70f, h * 0.38f),
+                        size = Size(w * 0.22f, h * 0.24f),
+                        cornerRadius = CornerRadius(2.dp.toPx())
+                    )
+                }
+
+                CaptionAnimationStyle.SPOTLIGHT_DIM -> {
+                    drawLine(
+                        color = primaryColor,
+                        start = Offset(w * 0.08f, cy),
+                        end = Offset(w * 0.46f, cy),
+                        strokeWidth = 3.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                    drawLine(
+                        color = mutedColor,
+                        start = Offset(w * 0.58f, cy),
+                        end = Offset(w * 0.92f, cy),
+                        strokeWidth = 3.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                }
+
+                CaptionAnimationStyle.WORD_POP -> {
+                    drawRoundRect(
+                        color = highlightColor.copy(alpha = 0.28f),
+                        topLeft = Offset(w * 0.14f, h * 0.18f),
+                        size = Size(w * 0.72f, h * 0.64f),
+                        cornerRadius = CornerRadius(4.dp.toPx())
+                    )
+                    drawCircle(
+                        color = primaryColor,
+                        radius = w * 0.18f,
+                        center = Offset(w * 0.5f, cy)
+                    )
+                }
+
+                CaptionAnimationStyle.SLIDING_BOX -> {
+                    drawRoundRect(
+                        color = highlightColor,
+                        topLeft = Offset(w * 0.08f, h * 0.26f),
+                        size = Size(w * 0.42f, h * 0.48f),
+                        cornerRadius = CornerRadius(4.dp.toPx())
+                    )
+                    drawLine(
+                        color = mutedColor,
+                        start = Offset(w * 0.60f, cy),
+                        end = Offset(w * 0.90f, cy),
+                        strokeWidth = 2.6.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                }
+
+                CaptionAnimationStyle.FADE -> {
+                    drawCircle(
+                        color = primaryColor.copy(alpha = 0.25f),
+                        radius = w * 0.34f,
+                        center = Offset(w * 0.38f, cy)
+                    )
+                    drawCircle(
+                        color = primaryColor.copy(alpha = 0.85f),
+                        radius = w * 0.22f,
+                        center = Offset(w * 0.60f, cy)
+                    )
+                }
+
+                CaptionAnimationStyle.KARAOKE_SWEEP -> {
+                    drawLine(
+                        color = highlightColor,
+                        start = Offset(w * 0.08f, cy),
+                        end = Offset(w * 0.56f, cy),
+                        strokeWidth = 3.2.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                    drawLine(
+                        color = highlightColor.copy(alpha = 0.28f),
+                        start = Offset(w * 0.58f, cy),
+                        end = Offset(w * 0.92f, cy),
+                        strokeWidth = 3.2.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                }
+
+                CaptionAnimationStyle.CLEAN_RISE -> {
+                    drawLine(
+                        color = primaryColor,
+                        start = Offset(w * 0.5f, h * 0.76f),
+                        end = Offset(w * 0.5f, h * 0.24f),
+                        strokeWidth = 2.2.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                    drawLine(
+                        color = primaryColor,
+                        start = Offset(w * 0.28f, h * 0.44f),
+                        end = Offset(w * 0.5f, h * 0.22f),
+                        strokeWidth = 2.2.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                    drawLine(
+                        color = primaryColor,
+                        start = Offset(w * 0.72f, h * 0.44f),
+                        end = Offset(w * 0.5f, h * 0.22f),
+                        strokeWidth = 2.2.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                }
+
+                CaptionAnimationStyle.COLOR_GLOW -> {
+                    drawCircle(
+                        color = highlightColor.copy(alpha = 0.30f),
+                        radius = w * 0.38f,
+                        center = Offset(w * 0.5f, cy)
+                    )
+                    drawCircle(
+                        color = highlightColor,
+                        radius = w * 0.19f,
+                        center = Offset(w * 0.5f, cy)
+                    )
+                }
+
+                CaptionAnimationStyle.ZOOM_BOX -> {
+                    drawRoundRect(
+                        color = primaryColor.copy(alpha = 0.45f),
+                        topLeft = Offset(w * 0.10f, h * 0.16f),
+                        size = Size(w * 0.80f, h * 0.68f),
+                        cornerRadius = CornerRadius(4.dp.toPx()),
+                        style = Stroke(width = 1.6.dp.toPx())
+                    )
+                    drawRoundRect(
+                        color = highlightColor,
+                        topLeft = Offset(w * 0.26f, h * 0.34f),
+                        size = Size(w * 0.48f, h * 0.32f),
+                        cornerRadius = CornerRadius(3.dp.toPx())
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun captionAnimationStrings(style: CaptionAnimationStyle): Pair<Int, Int> = when (style) {
+    CaptionAnimationStyle.NONE -> R.string.caption_anim_none to R.string.caption_anim_none_hint
+    CaptionAnimationStyle.TYPEWRITER -> R.string.caption_anim_typewriter to R.string.caption_anim_typewriter_hint
+    CaptionAnimationStyle.WORD_BUILD -> R.string.caption_anim_word_build to R.string.caption_anim_word_build_hint
+    CaptionAnimationStyle.SPOTLIGHT_DIM -> R.string.caption_anim_spotlight_dim to R.string.caption_anim_spotlight_dim_hint
+    CaptionAnimationStyle.WORD_POP -> R.string.caption_anim_word_pop to R.string.caption_anim_word_pop_hint
+    CaptionAnimationStyle.SLIDING_BOX -> R.string.caption_anim_sliding_box to R.string.caption_anim_sliding_box_hint
+    CaptionAnimationStyle.FADE -> R.string.caption_anim_fade to R.string.caption_anim_fade_hint
+    CaptionAnimationStyle.KARAOKE_SWEEP -> R.string.caption_anim_karaoke_sweep to R.string.caption_anim_karaoke_sweep_hint
+    CaptionAnimationStyle.CLEAN_RISE -> R.string.caption_anim_clean_rise to R.string.caption_anim_clean_rise_hint
+    CaptionAnimationStyle.COLOR_GLOW -> R.string.caption_anim_color_glow to R.string.caption_anim_color_glow_hint
+    CaptionAnimationStyle.ZOOM_BOX -> R.string.caption_anim_zoom_box to R.string.caption_anim_zoom_box_hint
+}
+
 private data class SegmentedOption<T>(
     val value: T,
     val label: String,
@@ -742,7 +1107,8 @@ private data class SegmentedOption<T>(
 private fun <T> CaptionSegmentedSelector(
     options: List<SegmentedOption<T>>,
     selectedValue: T,
-    onSelect: (T) -> Unit
+    onSelect: (T) -> Unit,
+    labelFontSizeSp: Int = 13
 ) {
     val palette = LocalS5Palette.current
 
@@ -778,7 +1144,7 @@ private fun <T> CaptionSegmentedSelector(
                     color = textColor,
                     fontFamily = InterFont,
                     fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                    fontSize = 13.sp,
+                    fontSize = labelFontSizeSp.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

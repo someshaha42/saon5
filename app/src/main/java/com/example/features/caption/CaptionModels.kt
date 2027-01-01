@@ -102,7 +102,78 @@ enum class CaptionRowViewMode {
 enum class CaptionStyleTab {
     STYLE,
     COLOR,
-    FONT
+    FONT,
+    ANIMATION
+}
+
+@Serializable
+enum class CaptionAnimationStyle(
+    val id: String,
+    val displayName: String,
+    val shortHint: String,
+    val forcesSingleWordInPreview: Boolean = false,
+    val usesSlidingBox: Boolean = false,
+    val usesActiveColorShift: Boolean = false
+) {
+    NONE(
+        id = "none",
+        displayName = "None",
+        shortHint = "Classic static"
+    ),
+    TYPEWRITER(
+        id = "typewriter",
+        displayName = "Typewriter",
+        shortHint = "Letter reveal"
+    ),
+    WORD_BUILD(
+        id = "word_build",
+        displayName = "Word Build",
+        shortHint = "Soft word pop"
+    ),
+    SPOTLIGHT_DIM(
+        id = "spotlight_dim",
+        displayName = "Spotlight",
+        shortHint = "Dim upcoming"
+    ),
+    WORD_POP(
+        id = "word_pop",
+        displayName = "Word Pop",
+        shortHint = "Bounce single",
+        forcesSingleWordInPreview = true
+    ),
+    SLIDING_BOX(
+        id = "sliding_box",
+        displayName = "Slide Box",
+        shortHint = "Gliding pill",
+        usesSlidingBox = true
+    ),
+    FADE(
+        id = "fade",
+        displayName = "Fade",
+        shortHint = "Smooth in/out"
+    ),
+    KARAOKE_SWEEP(
+        id = "karaoke_sweep",
+        displayName = "Karaoke",
+        shortHint = "Color sweep",
+        usesActiveColorShift = true
+    ),
+    CLEAN_RISE(
+        id = "clean_rise",
+        displayName = "Smooth Rise",
+        shortHint = "Rise & fade"
+    ),
+    COLOR_GLOW(
+        id = "color_glow",
+        displayName = "Active Glow",
+        shortHint = "Highlight tint",
+        usesActiveColorShift = true
+    ),
+    ZOOM_BOX(
+        id = "zoom_box",
+        displayName = "Zoom Box",
+        shortHint = "Pop + word box"
+    )
 }
 
 @Serializable
@@ -129,6 +200,7 @@ data class CaptionGradientConfig(
 @Serializable
 data class CaptionStyleSettings(
     val rowView: CaptionRowViewMode = CaptionRowViewMode.SENTENCE,
+    val animationStyle: CaptionAnimationStyle = CaptionAnimationStyle.NONE,
     val highlightEnabled: Boolean = true,
     val highlightColorArgb: Long = 0xFFD6FF1AL,
     val highlightRadiusPercent: Int = 28,

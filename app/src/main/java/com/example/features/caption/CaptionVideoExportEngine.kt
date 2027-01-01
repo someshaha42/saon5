@@ -170,7 +170,9 @@ object CaptionVideoExportEngine {
                 }
             }
 
-            // Cache the last rendered (sentenceId, activeWordIndex) so static frames aren't redrawn
+            // Cache the last rendered (sentenceId, activeWordIndex) so static frames aren't redrawn;
+            // when an animation style is active, redraw every frame so motion stays smooth.
+            val hasAnimation = styleSettings.animationStyle != CaptionAnimationStyle.NONE
             var lastSentenceId = Int.MIN_VALUE
             var lastWordIndex = Int.MIN_VALUE
             var hasRenderedFrame = false
@@ -184,8 +186,8 @@ object CaptionVideoExportEngine {
                 val curSentenceId = frame.sentence?.id ?: -1
                 val curWordIndex = frame.activeWordIndex
 
-                if (!hasRenderedFrame || curSentenceId != lastSentenceId || curWordIndex != lastWordIndex) {
-                    renderer.renderFrame(canvas, frame)
+                if (hasAnimation || !hasRenderedFrame || curSentenceId != lastSentenceId || curWordIndex != lastWordIndex) {
+                    renderer.renderFrame(canvas, frame, timeMs)
                     lastSentenceId = curSentenceId
                     lastWordIndex = curWordIndex
                     hasRenderedFrame = true
@@ -346,12 +348,20 @@ object CaptionVideoExportEngine {
     }
 
     /**
-     * Automatically selects 24, 30, or 60 FPS based on how rapidly caption cues/words change.
+     * Automatically selects 24, 30, or 60 FPS based on animation style and caption cue speed.
      */
     internal fun computeAutoFps(
         timeline: CaptionTimeline,
         styleSettings: CaptionStyleSettings
     ): Int {
+        when (styleSettings.animationStyle) {
+            CaptionAnimationStyle.SLIDING_BOX,
+            CaptionAnimationStyle.WORD_POP,
+            CaptionAnimationStyle.ZOOM_BOX -> return 60
+            CaptionAnimationStyle.NONE -> Unit
+            else -> return 30
+        }
+
         val transitionTimes = sortedSetOf<Long>()
         val trackWords = styleSettings.rowView == CaptionRowViewMode.WORD || styleSettings.highlightEnabled
         for (s in timeline.sentences) {
@@ -528,7 +538,27 @@ object CaptionVideoExportEngine {
         }
 
         private val bgColor = styleSettings.previewBackgroundColorArgb.toInt()
-        private val isSentenceMode = styleSettings.rowView == CaptionRowViewMode.SENTENCE
+        private val animStyle = styleSettings.animationStyle
+        private val isSentenceMode = styleSettings.rowView == CaptionRowViewMode.SENTENCE &&
+            !animStyle.forcesSingleWordInPreview
+        private val highlightColor = styleSettings.highlightColorArgb.toInt()
+        private val baseShadowColor: Int = if (styleSettings.shadowEnabled) {
+            val raw = styleSettings.shadowColorArgb.toInt()
+            val opacity = styleSettings.shadowOpacityPercent.coerceIn(0, 100) / 100f
+            val alpha = (Color.alpha(raw) * opacity).toInt().coerceIn(0, 255)
+            Color.argb(alpha, Color.red(raw), Color.green(raw), Color.blue(raw))
+        } else {
+            Color.TRANSPARENT
+        }
+        private val shadowBlurPx: Float = (styleSettings.shadowBlurRadius * 0.6f * dpScale).coerceAtLeast(0.5f)
+        private val shadowOffsetXPx: Float = styleSettings.shadowOffsetX * 0.35f * dpScale
+        private val shadowOffsetYPx: Float = styleSettings.shadowOffsetY * 0.35f * dpScale
+        private val glowBlurPx: Float = styleSettings.shadowBlurRadius.coerceAtLeast(6) * 1.15f * dpScale
+        private val animGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = captionTypeface
+            style = Paint.Style.FILL
+            isSubpixelText = true
+        }
         private val stagePadH = STAGE_PADDING_H_DP * dpScale
         private val padH = if (isSentenceMode) {
             styleSettings.highlightSizePercent.coerceIn(0, 100) * 0.14f * dpScale
@@ -565,22 +595,15 @@ object CaptionVideoExportEngine {
             strokePaint.strokeWidth = strokeWidthPx * 2f
             shadowPaint.textSize = uniformFontSizePx
             glowPaint.textSize = uniformFontSizePx
+            animGlowPaint.textSize = uniformFontSizePx
 
             if (styleSettings.shadowEnabled) {
-                val baseColor = styleSettings.shadowColorArgb.toInt()
-                val opacity = styleSettings.shadowOpacityPercent.coerceIn(0, 100) / 100f
-                val alpha = (Color.alpha(baseColor) * opacity).toInt().coerceIn(0, 255)
-                val shadowColor = Color.argb(alpha, Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor))
-                val blur = (styleSettings.shadowBlurRadius * 0.6f * dpScale).coerceAtLeast(0.5f)
-                val ox = styleSettings.shadowOffsetX * 0.35f * dpScale
-                val oy = styleSettings.shadowOffsetY * 0.35f * dpScale
-                shadowPaint.color = shadowColor
-                shadowPaint.setShadowLayer(blur, ox, oy, shadowColor)
+                shadowPaint.color = baseShadowColor
+                shadowPaint.setShadowLayer(shadowBlurPx, shadowOffsetXPx, shadowOffsetYPx, baseShadowColor)
 
                 if (styleSettings.shadowOuterGlowEnabled) {
-                    val glowBlur = styleSettings.shadowBlurRadius.coerceAtLeast(6) * 1.15f * dpScale
-                    glowPaint.color = shadowColor
-                    glowPaint.setShadowLayer(glowBlur, 0f, 0f, shadowColor)
+                    glowPaint.color = baseShadowColor
+                    glowPaint.setShadowLayer(glowBlurPx, 0f, 0f, baseShadowColor)
                 }
             }
         }
@@ -632,7 +655,7 @@ object CaptionVideoExportEngine {
             }
         }
 
-        fun renderFrame(canvas: Canvas, frame: ActiveCaptionFrame) {
+        fun renderFrame(canvas: Canvas, frame: ActiveCaptionFrame, timeMs: Long) {
             // Composite solid black under preview background so alpha colors render cleanly in MP4
             canvas.drawColor(Color.BLACK)
             canvas.drawColor(bgColor)
@@ -646,6 +669,27 @@ object CaptionVideoExportEngine {
             }
             if (wordsToDraw.isEmpty()) return
 
+            val sentenceAnim = if (isSentenceMode) {
+                CaptionAnimationEngine.computeSentenceState(
+                    style = animStyle,
+                    sentence = sentence,
+                    activeWordIndex = frame.activeWordIndex,
+                    timeMs = timeMs,
+                    highlightEnabled = styleSettings.highlightEnabled
+                )
+            } else {
+                CaptionAnimSentenceState(
+                    wordStates = listOf(
+                        CaptionAnimationEngine.computeSingleWordState(
+                            style = animStyle,
+                            word = wordsToDraw.first(),
+                            timeMs = timeMs
+                        )
+                    )
+                )
+            }
+            if (sentenceAnim.alpha <= 0.01f) return
+
             val fm = fillPaint.fontMetrics
             val textHeight = fm.descent - fm.ascent
             val baselineY = (height / 2f) - ((fm.ascent + fm.descent) / 2f)
@@ -653,6 +697,7 @@ object CaptionVideoExportEngine {
             val boxBottom = baselineY + fm.descent
 
             val wordWidths = FloatArray(wordsToDraw.size)
+            val wordLefts = FloatArray(wordsToDraw.size)
             var totalRowWidth = 0f
 
             for (i in wordsToDraw.indices) {
@@ -666,78 +711,236 @@ object CaptionVideoExportEngine {
             }
 
             var cursorX = (width - totalRowWidth) * 0.5f
+            for (i in wordsToDraw.indices) {
+                wordLefts[i] = cursorX
+                cursorX += wordWidths[i] + if (i < wordsToDraw.lastIndex) wordGapPx else 0f
+            }
+
+            val cx = width * 0.5f
+            val cy = height * 0.5f
+            canvas.save()
+            canvas.translate(0f, sentenceAnim.offsetYDp * dpScale)
+            if (sentenceAnim.scale != 1f) {
+                canvas.scale(sentenceAnim.scale, sentenceAnim.scale, cx, cy)
+            }
+
+            // Continuous gliding pill behind the entire row for SLIDING_BOX
+            if (isSentenceMode && sentenceAnim.hasSlidingBox && styleSettings.highlightEnabled) {
+                val toIdx = sentenceAnim.boxToWordIndex.coerceIn(0, wordsToDraw.lastIndex)
+                val fromIdx = sentenceAnim.boxFromWordIndex.coerceIn(0, wordsToDraw.lastIndex)
+                val t = sentenceAnim.boxSlideProgress
+                val left = CaptionAnimationEngine.lerp(wordLefts[fromIdx], wordLefts[toIdx], t) - padH
+                val right = CaptionAnimationEngine.lerp(
+                    wordLefts[fromIdx] + wordWidths[fromIdx],
+                    wordLefts[toIdx] + wordWidths[toIdx],
+                    t
+                ) + padH
+                val top = boxTop - padV
+                val bottom = boxBottom + padV
+                val glowPad = 4f * dpScale
+
+                highlightRect.set(left - glowPad, top - glowPad, right + glowPad, bottom + glowPad)
+                highlightPaint.color = scaleAlpha(highlightColor, 0.28f * sentenceAnim.alpha)
+                canvas.drawRoundRect(highlightRect, cornerRadius + glowPad, cornerRadius + glowPad, highlightPaint)
+
+                highlightRect.set(left, top, right, bottom)
+                highlightPaint.color = scaleAlpha(highlightColor, sentenceAnim.alpha)
+                canvas.drawRoundRect(highlightRect, cornerRadius, cornerRadius, highlightPaint)
+            }
 
             for (i in wordsToDraw.indices) {
                 val w = wordsToDraw[i]
                 val ww = wordWidths[i]
-                val isHighlighted = styleSettings.highlightEnabled &&
-                    (!isSentenceMode || w.wordIndex == frame.activeWordIndex)
+                val wx = wordLefts[i]
+                val wordAnim = sentenceAnim.wordStates.getOrNull(i) ?: CaptionAnimWordState()
+                val combinedAlpha = (sentenceAnim.alpha * wordAnim.alpha).coerceIn(0f, 1f)
+                if (combinedAlpha <= 0.01f) continue
 
-                if (isHighlighted) {
-                    highlightRect.set(
-                        cursorX - padH,
-                        boxTop - padV,
-                        cursorX + ww + padH,
-                        boxBottom + padV
-                    )
+                val isWordActive = !isSentenceMode || w.wordIndex == frame.activeWordIndex
+                val showStaticWordBox = styleSettings.highlightEnabled &&
+                    isWordActive &&
+                    !sentenceAnim.hasSlidingBox &&
+                    !animStyle.usesActiveColorShift &&
+                    wordAnim.highlightBoxAlpha > 0.01f
+
+                val wordCx = wx + ww * 0.5f
+                val wordCy = (boxTop + boxBottom) * 0.5f
+
+                canvas.save()
+                canvas.translate(0f, wordAnim.offsetYDp * dpScale)
+                if (wordAnim.scale != 1f) {
+                    canvas.scale(wordAnim.scale, wordAnim.scale, wordCx, wordCy)
+                }
+
+                if (showStaticWordBox) {
+                    val boxAlpha = (sentenceAnim.alpha * wordAnim.highlightBoxAlpha).coerceIn(0f, 1f)
+                    val fullW = ww + padH * 2f
+                    val fullH = textHeight + padV * 2f
+                    val scaledW = fullW * wordAnim.highlightBoxScale
+                    val scaledH = fullH * wordAnim.highlightBoxScale
+                    val bLeft = wordCx - scaledW * 0.5f
+                    val bTop = wordCy - scaledH * 0.5f
+
+                    if (wordAnim.glowAlpha > 0.01f) {
+                        val gPad = 3.5f * dpScale
+                        highlightRect.set(bLeft - gPad, bTop - gPad, bLeft + scaledW + gPad, bTop + scaledH + gPad)
+                        highlightPaint.color = scaleAlpha(highlightColor, wordAnim.glowAlpha * boxAlpha * 0.45f)
+                        canvas.drawRoundRect(highlightRect, cornerRadius + gPad, cornerRadius + gPad, highlightPaint)
+                    }
+
+                    highlightRect.set(bLeft, bTop, bLeft + scaledW, bTop + scaledH)
+                    highlightPaint.color = scaleAlpha(highlightColor, boxAlpha)
                     canvas.drawRoundRect(highlightRect, cornerRadius, cornerRadius, highlightPaint)
                 }
 
-                // 1. Outer Glow
-                if (styleSettings.shadowEnabled && styleSettings.shadowOuterGlowEnabled) {
-                    canvas.drawText(w.text, cursorX, baselineY, glowPaint)
-                    canvas.drawText(w.text, cursorX, baselineY, glowPaint)
+                val overrideFill = if (wordAnim.useHighlightColor) highlightColor else null
+                val hasPartialReveal = wordAnim.revealFraction < 0.999f
+
+                // Karaoke dim base layer
+                if (hasPartialReveal && wordAnim.unrevealedAlpha > 0.01f) {
+                    drawStyledWord(
+                        canvas = canvas,
+                        text = w.text,
+                        x = wx,
+                        baselineY = baselineY,
+                        top = boxTop,
+                        width = ww,
+                        textHeight = textHeight,
+                        alphaFactor = (combinedAlpha * wordAnim.unrevealedAlpha).coerceIn(0f, 1f),
+                        overrideFillColor = overrideFill
+                    )
                 }
 
-                // 2. Shadow
-                if (styleSettings.shadowEnabled) {
-                    canvas.drawText(w.text, cursorX, baselineY, shadowPaint)
+                // Active color glow halo
+                if (wordAnim.glowAlpha > 0.05f && wordAnim.useHighlightColor) {
+                    val gColor = scaleAlpha(highlightColor, wordAnim.glowAlpha * combinedAlpha)
+                    animGlowPaint.color = gColor
+                    animGlowPaint.setShadowLayer(11f * dpScale, 0f, 0f, gColor)
+                    canvas.drawText(w.text, wx, baselineY, animGlowPaint)
                 }
 
-                // 3. Stroke (solid or gradient) behind fill
-                if (strokeWidthPx > 0f) {
-                    if (styleSettings.strokePaintMode == CaptionPaintMode.GRADIENT) {
-                        strokePaint.shader = buildLinearShader(
-                            config = styleSettings.strokeGradient,
-                            left = cursorX,
-                            top = boxTop,
-                            w = ww.coerceAtLeast(1f),
-                            h = textHeight.coerceAtLeast(1f)
+                if (hasPartialReveal) {
+                    val rightClip = wx + ww * wordAnim.revealFraction.coerceIn(0f, 1f)
+                    if (rightClip > wx + 0.5f) {
+                        canvas.save()
+                        canvas.clipRect(
+                            wx - 6f * dpScale,
+                            boxTop - textHeight * 0.5f,
+                            rightClip,
+                            boxBottom + textHeight * 0.5f
                         )
-                    } else {
-                        strokePaint.shader = null
-                        strokePaint.color = styleSettings.strokeColorArgb.toInt()
-                    }
-                    canvas.drawText(w.text, cursorX, baselineY, strokePaint)
-                }
-
-                // 4. Fill (solid, gradient, or white if Text Color toggle is OFF)
-                when {
-                    !styleSettings.textColorEnabled -> {
-                        fillPaint.shader = null
-                        fillPaint.color = Color.WHITE
-                    }
-                    styleSettings.textColorPaintMode == CaptionPaintMode.GRADIENT -> {
-                        fillPaint.shader = buildLinearShader(
-                            config = styleSettings.textGradient,
-                            left = cursorX,
+                        drawStyledWord(
+                            canvas = canvas,
+                            text = w.text,
+                            x = wx,
+                            baselineY = baselineY,
                             top = boxTop,
-                            w = ww.coerceAtLeast(1f),
-                            h = textHeight.coerceAtLeast(1f)
+                            width = ww,
+                            textHeight = textHeight,
+                            alphaFactor = combinedAlpha,
+                            overrideFillColor = overrideFill
                         )
+                        canvas.restore()
                     }
-                    else -> {
-                        fillPaint.shader = null
-                        fillPaint.color = styleSettings.textColorArgb.toInt()
-                    }
+                } else {
+                    drawStyledWord(
+                        canvas = canvas,
+                        text = w.text,
+                        x = wx,
+                        baselineY = baselineY,
+                        top = boxTop,
+                        width = ww,
+                        textHeight = textHeight,
+                        alphaFactor = combinedAlpha,
+                        overrideFillColor = overrideFill
+                    )
                 }
-                canvas.drawText(w.text, cursorX, baselineY, fillPaint)
 
-                cursorX += ww
-                if (i < wordsToDraw.lastIndex) {
-                    cursorX += wordGapPx
+                canvas.restore()
+            }
+
+            canvas.restore()
+        }
+
+        private fun drawStyledWord(
+            canvas: Canvas,
+            text: String,
+            x: Float,
+            baselineY: Float,
+            top: Float,
+            width: Float,
+            textHeight: Float,
+            alphaFactor: Float,
+            overrideFillColor: Int?
+        ) {
+            if (alphaFactor <= 0.01f) return
+
+            // 1. Outer Glow
+            if (styleSettings.shadowEnabled && styleSettings.shadowOuterGlowEnabled) {
+                val gCol = scaleAlpha(baseShadowColor, alphaFactor)
+                glowPaint.color = gCol
+                glowPaint.setShadowLayer(glowBlurPx, 0f, 0f, gCol)
+                canvas.drawText(text, x, baselineY, glowPaint)
+                canvas.drawText(text, x, baselineY, glowPaint)
+            }
+
+            // 2. Shadow
+            if (styleSettings.shadowEnabled) {
+                val sCol = scaleAlpha(baseShadowColor, alphaFactor)
+                shadowPaint.color = sCol
+                shadowPaint.setShadowLayer(shadowBlurPx, shadowOffsetXPx, shadowOffsetYPx, sCol)
+                canvas.drawText(text, x, baselineY, shadowPaint)
+            }
+
+            // 3. Stroke (solid or gradient) behind fill
+            if (strokeWidthPx > 0f) {
+                if (styleSettings.strokePaintMode == CaptionPaintMode.GRADIENT) {
+                    strokePaint.shader = buildLinearShader(
+                        config = styleSettings.strokeGradient,
+                        left = x,
+                        top = top,
+                        w = width.coerceAtLeast(1f),
+                        h = textHeight.coerceAtLeast(1f)
+                    )
+                    strokePaint.alpha = (255f * alphaFactor).toInt().coerceIn(0, 255)
+                } else {
+                    strokePaint.shader = null
+                    strokePaint.color = scaleAlpha(styleSettings.strokeColorArgb.toInt(), alphaFactor)
+                }
+                canvas.drawText(text, x, baselineY, strokePaint)
+            }
+
+            // 4. Fill (override animation tint, solid, gradient, or white if Text Color toggle is OFF)
+            when {
+                overrideFillColor != null -> {
+                    fillPaint.shader = null
+                    fillPaint.color = scaleAlpha(overrideFillColor, alphaFactor)
+                }
+                !styleSettings.textColorEnabled -> {
+                    fillPaint.shader = null
+                    fillPaint.color = scaleAlpha(Color.WHITE, alphaFactor)
+                }
+                styleSettings.textColorPaintMode == CaptionPaintMode.GRADIENT -> {
+                    fillPaint.shader = buildLinearShader(
+                        config = styleSettings.textGradient,
+                        left = x,
+                        top = top,
+                        w = width.coerceAtLeast(1f),
+                        h = textHeight.coerceAtLeast(1f)
+                    )
+                    fillPaint.alpha = (255f * alphaFactor).toInt().coerceIn(0, 255)
+                }
+                else -> {
+                    fillPaint.shader = null
+                    fillPaint.color = scaleAlpha(styleSettings.textColorArgb.toInt(), alphaFactor)
                 }
             }
+            canvas.drawText(text, x, baselineY, fillPaint)
+        }
+
+        private fun scaleAlpha(argb: Int, factor: Float): Int {
+            val a = (Color.alpha(argb) * factor.coerceIn(0f, 1f)).toInt().coerceIn(0, 255)
+            return Color.argb(a, Color.red(argb), Color.green(argb), Color.blue(argb))
         }
 
         private fun buildLinearShader(

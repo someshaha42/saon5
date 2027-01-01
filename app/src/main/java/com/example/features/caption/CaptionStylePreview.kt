@@ -23,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -31,14 +32,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.boundsInParent
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -61,7 +68,7 @@ import com.example.ui.theme.LocalS5Palette
 import java.util.Locale
 
 /**
- * Strict single-row caption preview card with ZERO animations.
+ * Strict single-row caption preview card with optional motion presets driven by [CaptionAnimationEngine].
  *
  * - Highlight is locked strictly to WORD level in the backend (background-only via drawBehind).
  * - Never displays punctuation, symbols, or emojis.
@@ -181,9 +188,10 @@ fun CaptionStylePreviewCard(
                 .testTag("caption_preview_stage"),
             contentAlignment = Alignment.Center
         ) {
-            SingleRowStaticCaption(
+            SingleRowCaption(
                 timeline = timeline,
                 frame = frame,
+                currentMs = currentMs,
                 styleSettings = styleSettings,
                 resolvedFont = resolvedFont
             )
@@ -271,21 +279,27 @@ fun CaptionStylePreviewCard(
 }
 
 @Composable
-private fun SingleRowStaticCaption(
+private fun SingleRowCaption(
     timeline: CaptionTimeline,
     frame: ActiveCaptionFrame,
+    currentMs: Long,
     styleSettings: CaptionStyleSettings,
     resolvedFont: ResolvedCaptionFont
 ) {
     val textMeasurer = rememberTextMeasurer()
     val density = LocalDensity.current
+    val effectiveRowMode = if (styleSettings.animationStyle.forcesSingleWordInPreview) {
+        CaptionRowViewMode.WORD
+    } else {
+        styleSettings.rowView
+    }
 
-    when (styleSettings.rowView) {
+    when (effectiveRowMode) {
         CaptionRowViewMode.SENTENCE -> {
             val padH = (styleSettings.highlightSizePercent.coerceIn(0, 100) * 0.14f).dp
             val padV = (styleSettings.highlightSizePercent.coerceIn(0, 100) * 0.08f).dp
             val wordGapDp = 6.dp
-            val outerSafePadH = if (styleSettings.highlightEnabled) padH + 4.dp else 4.dp
+            val outerSafePadH = if (styleSettings.highlightEnabled) padH + 6.dp else 6.dp
             val outerSafePadV = if (styleSettings.highlightEnabled) padV + 2.dp else 2.dp
 
             BoxWithConstraints(
@@ -294,8 +308,6 @@ private fun SingleRowStaticCaption(
                     .padding(horizontal = outerSafePadH, vertical = outerSafePadV),
                 contentAlignment = Alignment.Center
             ) {
-                // Compute ONE uniform font size across ALL sentences in the timeline so every
-                // caption cue renders at the exact same scale/level.
                 val uniformFontSize = remember(
                     timeline.sentences,
                     maxWidth,
@@ -350,6 +362,7 @@ private fun SingleRowStaticCaption(
                     SingleRowSentenceRenderer(
                         sentence = sentence,
                         activeWordIndex = frame.activeWordIndex,
+                        currentMs = currentMs,
                         fontSize = uniformFontSize,
                         styleSettings = styleSettings,
                         resolvedFont = resolvedFont,
@@ -371,8 +384,6 @@ private fun SingleRowStaticCaption(
                     .padding(horizontal = outerSafePadH, vertical = outerSafePadV),
                 contentAlignment = Alignment.Center
             ) {
-                // Compute ONE uniform font size across ALL words in the timeline so short and
-                // long words always share the exact same scale/level.
                 val uniformFontSize = remember(
                     timeline.sentences,
                     maxWidth,
@@ -425,6 +436,7 @@ private fun SingleRowStaticCaption(
                 } else {
                     SingleRowWordRenderer(
                         word = word,
+                        currentMs = currentMs,
                         fontSize = uniformFontSize,
                         styleSettings = styleSettings,
                         resolvedFont = resolvedFont
@@ -439,6 +451,7 @@ private fun SingleRowStaticCaption(
 private fun SingleRowSentenceRenderer(
     sentence: TimedSentence,
     activeWordIndex: Int,
+    currentMs: Long,
     fontSize: TextUnit,
     styleSettings: CaptionStyleSettings,
     resolvedFont: ResolvedCaptionFont,
@@ -450,30 +463,103 @@ private fun SingleRowSentenceRenderer(
     val cornerRadius = (styleSettings.highlightRadiusPercent.coerceIn(0, 100) * 0.24f).dp
     val padH = (styleSettings.highlightSizePercent.coerceIn(0, 100) * 0.14f).dp
     val padV = (styleSettings.highlightSizePercent.coerceIn(0, 100) * 0.08f).dp
+    val density = LocalDensity.current
 
-    // Completely stationary, centered single-row sentence with uniform scale across all cues.
-    // Zero horizontalScroll so first and last word highlight borders are NEVER clipped!
+    val animStyle = styleSettings.animationStyle
+    val sentenceAnim = remember(animStyle, sentence.id, activeWordIndex, currentMs, styleSettings.highlightEnabled) {
+        CaptionAnimationEngine.computeSentenceState(
+            style = animStyle,
+            sentence = sentence,
+            activeWordIndex = activeWordIndex,
+            timeMs = currentMs,
+            highlightEnabled = styleSettings.highlightEnabled
+        )
+    }
+
+    // Track exact measured bounds of each word inside the Row so SLIDING_BOX glides seamlessly
+    val wordBounds = remember(sentence.id, sentence.words.size) { mutableStateMapOf<Int, Rect>() }
+
     Row(
+        modifier = Modifier
+            .graphicsLayer {
+                alpha = sentenceAnim.alpha.coerceIn(0f, 1f)
+                scaleX = sentenceAnim.scale
+                scaleY = sentenceAnim.scale
+                translationY = sentenceAnim.offsetYDp * density.density
+            }
+            .drawBehind {
+                if (sentenceAnim.hasSlidingBox && styleSettings.highlightEnabled) {
+                    val fromRect = wordBounds[sentenceAnim.boxFromWordIndex]
+                    val toRect = wordBounds[sentenceAnim.boxToWordIndex]
+                    if (toRect != null) {
+                        val t = sentenceAnim.boxSlideProgress
+                        val startRect = fromRect ?: toRect
+                        val hPx = padH.coerceAtLeast(0.dp).toPx()
+                        val vPx = padV.coerceAtLeast(0.dp).toPx()
+                        val rPx = cornerRadius.coerceAtLeast(0.dp).toPx()
+                        val left = CaptionAnimationEngine.lerp(startRect.left, toRect.left, t) - hPx
+                        val top = CaptionAnimationEngine.lerp(startRect.top, toRect.top, t) - vPx
+                        val right = CaptionAnimationEngine.lerp(startRect.right, toRect.right, t) + hPx
+                        val bottom = CaptionAnimationEngine.lerp(startRect.bottom, toRect.bottom, t) + vPx
+
+                        // Soft glow halo behind the gliding pill
+                        val glowPad = 4.dp.toPx()
+                        drawRoundRect(
+                            color = highlightColor.copy(alpha = 0.28f),
+                            topLeft = Offset(left - glowPad, top - glowPad),
+                            size = Size((right - left) + glowPad * 2f, (bottom - top) + glowPad * 2f),
+                            cornerRadius = CornerRadius(rPx + glowPad, rPx + glowPad)
+                        )
+                        drawRoundRect(
+                            color = highlightColor,
+                            topLeft = Offset(left, top),
+                            size = Size(right - left, bottom - top),
+                            cornerRadius = CornerRadius(rPx, rPx)
+                        )
+                    }
+                }
+            },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(wordGapDp, Alignment.CenterHorizontally)
     ) {
-        sentence.words.forEach { word ->
+        sentence.words.forEachIndexed { idx, word ->
+            val wordAnim = sentenceAnim.wordStates.getOrNull(idx) ?: CaptionAnimWordState()
             val isWordActive = word.wordIndex == activeWordIndex
+            val showStaticWordBox = styleSettings.highlightEnabled &&
+                isWordActive &&
+                !sentenceAnim.hasSlidingBox &&
+                !animStyle.usesActiveColorShift
+
             Box(
-                modifier = Modifier.staticHighlightBackground(
-                    visible = styleSettings.highlightEnabled && isWordActive,
-                    color = highlightColor,
-                    cornerRadius = cornerRadius,
-                    padH = padH,
-                    padV = padV
-                ),
+                modifier = Modifier
+                    .onGloballyPositioned { coords ->
+                        wordBounds[idx] = coords.boundsInParent()
+                    }
+                    .graphicsLayer {
+                        alpha = wordAnim.alpha.coerceIn(0f, 1f)
+                        scaleX = wordAnim.scale
+                        scaleY = wordAnim.scale
+                        translationY = wordAnim.offsetYDp * density.density
+                    }
+                    .animatedHighlightBackground(
+                        visible = showStaticWordBox,
+                        color = highlightColor,
+                        cornerRadius = cornerRadius,
+                        padH = padH,
+                        padV = padV,
+                        boxScale = wordAnim.highlightBoxScale,
+                        boxAlpha = wordAnim.highlightBoxAlpha,
+                        glowAlpha = wordAnim.glowAlpha
+                    ),
                 contentAlignment = Alignment.Center
             ) {
-                StyledCaptionText(
+                AnimatedCaptionWordText(
                     text = word.text,
                     fontSize = fontSize,
                     styleSettings = styleSettings,
-                    resolvedFont = resolvedFont
+                    resolvedFont = resolvedFont,
+                    wordAnim = wordAnim,
+                    highlightColor = highlightColor
                 )
             }
         }
@@ -483,6 +569,7 @@ private fun SingleRowSentenceRenderer(
 @Composable
 private fun SingleRowWordRenderer(
     word: TimedWord,
+    currentMs: Long,
     fontSize: TextUnit,
     styleSettings: CaptionStyleSettings,
     resolvedFont: ResolvedCaptionFont
@@ -493,47 +580,161 @@ private fun SingleRowWordRenderer(
     val cornerRadius = (styleSettings.highlightRadiusPercent.coerceIn(0, 100) * 0.28f).dp
     val padH = (styleSettings.highlightSizePercent.coerceIn(0, 100) * 0.18f).dp
     val padV = (styleSettings.highlightSizePercent.coerceIn(0, 100) * 0.10f).dp
+    val density = LocalDensity.current
+
+    val animStyle = styleSettings.animationStyle
+    val wordAnim = remember(animStyle, word.wordIndex, word.startMs, currentMs) {
+        CaptionAnimationEngine.computeSingleWordState(
+            style = animStyle,
+            word = word,
+            timeMs = currentMs
+        )
+    }
+
+    val showBox = styleSettings.highlightEnabled && !animStyle.usesActiveColorShift
 
     Box(
-        modifier = Modifier.staticHighlightBackground(
-            visible = styleSettings.highlightEnabled,
-            color = highlightColor,
-            cornerRadius = cornerRadius,
-            padH = padH,
-            padV = padV
-        ),
+        modifier = Modifier
+            .graphicsLayer {
+                alpha = wordAnim.alpha.coerceIn(0f, 1f)
+                scaleX = wordAnim.scale
+                scaleY = wordAnim.scale
+                translationY = wordAnim.offsetYDp * density.density
+            }
+            .animatedHighlightBackground(
+                visible = showBox,
+                color = highlightColor,
+                cornerRadius = cornerRadius,
+                padH = padH,
+                padV = padV,
+                boxScale = wordAnim.highlightBoxScale,
+                boxAlpha = wordAnim.highlightBoxAlpha,
+                glowAlpha = wordAnim.glowAlpha
+            ),
         contentAlignment = Alignment.Center
     ) {
-        StyledCaptionText(
+        AnimatedCaptionWordText(
             text = word.text,
             fontSize = fontSize,
             styleSettings = styleSettings,
-            resolvedFont = resolvedFont
+            resolvedFont = resolvedFont,
+            wordAnim = wordAnim,
+            highlightColor = highlightColor
         )
+    }
+}
+
+@Composable
+private fun AnimatedCaptionWordText(
+    text: String,
+    fontSize: TextUnit,
+    styleSettings: CaptionStyleSettings,
+    resolvedFont: ResolvedCaptionFont,
+    wordAnim: CaptionAnimWordState,
+    highlightColor: Color
+) {
+    val overrideFillColor = if (wordAnim.useHighlightColor) highlightColor else null
+    val hasPartialReveal = wordAnim.revealFraction < 0.999f
+
+    Box(contentAlignment = Alignment.Center) {
+        if (hasPartialReveal && wordAnim.unrevealedAlpha > 0.01f) {
+            // Karaoke upcoming/unrevealed base layer
+            Box(modifier = Modifier.graphicsLayer { alpha = wordAnim.unrevealedAlpha }) {
+                StyledCaptionText(
+                    text = text,
+                    fontSize = fontSize,
+                    styleSettings = styleSettings,
+                    resolvedFont = resolvedFont,
+                    overrideFillColor = overrideFillColor
+                )
+            }
+        }
+
+        if (wordAnim.glowAlpha > 0.05f && wordAnim.useHighlightColor) {
+            Text(
+                text = text,
+                style = TextStyle(
+                    fontFamily = resolvedFont.fontFamily,
+                    fontWeight = resolvedFont.fontWeight,
+                    fontStyle = resolvedFont.fontStyle,
+                    fontSize = fontSize,
+                    color = Color.Transparent,
+                    shadow = Shadow(
+                        color = highlightColor.copy(alpha = wordAnim.glowAlpha.coerceIn(0f, 1f)),
+                        offset = Offset.Zero,
+                        blurRadius = 22f
+                    )
+                ),
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+
+        Box(
+            modifier = if (hasPartialReveal) {
+                Modifier.drawWithContent {
+                    val rightPx = (size.width * wordAnim.revealFraction.coerceIn(0f, 1f))
+                    if (rightPx > 0.5f) {
+                        clipRect(left = -8f, top = -16f, right = rightPx, bottom = size.height + 16f) {
+                            this@drawWithContent.drawContent()
+                        }
+                    }
+                }
+            } else {
+                Modifier
+            }
+        ) {
+            StyledCaptionText(
+                text = text,
+                fontSize = fontSize,
+                styleSettings = styleSettings,
+                resolvedFont = resolvedFont,
+                overrideFillColor = overrideFillColor
+            )
+        }
     }
 }
 
 /**
  * Draws the highlight background strictly behind the word without altering its layout size.
- * Guarantees zero horizontal shifting, zero shaking, zero popping, and zero animations.
  */
-private fun Modifier.staticHighlightBackground(
+private fun Modifier.animatedHighlightBackground(
     visible: Boolean,
     color: Color,
     cornerRadius: Dp,
     padH: Dp,
-    padV: Dp
-): Modifier = if (!visible) {
+    padV: Dp,
+    boxScale: Float = 1f,
+    boxAlpha: Float = 1f,
+    glowAlpha: Float = 0f
+): Modifier = if (!visible || boxAlpha <= 0.01f) {
     this
 } else {
     this.drawBehind {
         val hPx = padH.coerceAtLeast(0.dp).toPx()
         val vPx = padV.coerceAtLeast(0.dp).toPx()
         val rPx = cornerRadius.coerceAtLeast(0.dp).toPx()
+        val fullW = size.width + hPx * 2f
+        val fullH = size.height + vPx * 2f
+        val scaledW = fullW * boxScale
+        val scaledH = fullH * boxScale
+        val left = (size.width - scaledW) * 0.5f
+        val top = (size.height - scaledH) * 0.5f
+
+        if (glowAlpha > 0.01f) {
+            val gPad = 3.5.dp.toPx()
+            drawRoundRect(
+                color = color.copy(alpha = (glowAlpha * boxAlpha * 0.45f).coerceIn(0f, 1f)),
+                topLeft = Offset(left - gPad, top - gPad),
+                size = Size(scaledW + gPad * 2f, scaledH + gPad * 2f),
+                cornerRadius = CornerRadius(rPx + gPad, rPx + gPad)
+            )
+        }
+
         drawRoundRect(
-            color = color,
-            topLeft = Offset(-hPx, -vPx),
-            size = Size(size.width + hPx * 2f, size.height + vPx * 2f),
+            color = color.copy(alpha = (color.alpha * boxAlpha).coerceIn(0f, 1f)),
+            topLeft = Offset(left, top),
+            size = Size(scaledW, scaledH),
             cornerRadius = CornerRadius(rPx, rPx)
         )
     }
@@ -543,14 +744,15 @@ private fun Modifier.staticHighlightBackground(
  * Renders a single-row word with the user's Color Tab settings:
  * 1. Shadow + optional Outer Glow
  * 2. Stroke (Solid Color or Gradient) strictly behind fill
- * 3. Text Fill (Solid Color or Gradient, or neutral white if Text Color toggle is OFF)
+ * 3. Text Fill (Solid Color or Gradient, optional animation override color, or neutral white if OFF)
  */
 @Composable
 private fun StyledCaptionText(
     text: String,
     fontSize: TextUnit,
     styleSettings: CaptionStyleSettings,
-    resolvedFont: ResolvedCaptionFont
+    resolvedFont: ResolvedCaptionFont,
+    overrideFillColor: Color? = null
 ) {
     val density = LocalDensity.current
 
@@ -562,6 +764,7 @@ private fun StyledCaptionText(
         styleSettings.textColorPaintMode,
         styleSettings.textColorArgb,
         styleSettings.textGradient,
+        overrideFillColor,
         resolvedFont,
         fontSize,
         textWidthPx,
@@ -574,6 +777,7 @@ private fun StyledCaptionText(
             fontSize = fontSize
         )
         when {
+            overrideFillColor != null -> base.copy(color = overrideFillColor)
             !styleSettings.textColorEnabled -> base.copy(color = Color.White)
             styleSettings.textColorPaintMode == CaptionPaintMode.GRADIENT -> base.copy(
                 brush = styleSettings.textGradient.toLinearBrush(textWidthPx, textHeightPx)
