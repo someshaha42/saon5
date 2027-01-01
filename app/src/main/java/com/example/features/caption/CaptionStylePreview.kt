@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.features.panels.tools.UnifiedColorButton
 import com.example.ui.icons.AppIcons
 import com.example.ui.theme.InterFont
 import com.example.ui.theme.JetBrainsMonoFont
@@ -70,6 +71,7 @@ import java.util.Locale
 fun CaptionStylePreviewCard(
     segments: List<CaptionSegment>,
     styleSettings: CaptionStyleSettings,
+    onUpdateStyleSettings: ((CaptionStyleSettings) -> CaptionStyleSettings) -> Unit,
     modifier: Modifier = Modifier,
     isSample: Boolean = false
 ) {
@@ -107,30 +109,21 @@ fun CaptionStylePreviewCard(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Header
+        // Header: Color picker for preview background (same style as Color tab) + Sample/Live badge
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    imageVector = AppIcons.Caption.closedCaption,
-                    contentDescription = null,
-                    tint = palette.accentBlue,
-                    modifier = Modifier.size(20.dp)
-                )
-                Text(
-                    text = stringResource(R.string.caption_preview_title),
-                    color = palette.textPrimary,
-                    fontFamily = InterFont,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 15.sp
-                )
-            }
+            UnifiedColorButton(
+                colorArgb = styleSettings.previewBackgroundColorArgb,
+                onColorChange = { argb ->
+                    onUpdateStyleSettings { it.copy(previewBackgroundColorArgb = argb) }
+                },
+                label = stringResource(R.string.caption_paint_mode_color),
+                testTag = "caption_preview_bg_color_button",
+                modifier = Modifier.weight(1f)
+            )
 
             Box(
                 modifier = Modifier
@@ -138,7 +131,7 @@ fun CaptionStylePreviewCard(
                     .background(
                         if (timeline.isSample) palette.cardRecessed else palette.successGreenSurface
                     )
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
             ) {
                 Text(
                     text = stringResource(
@@ -148,7 +141,8 @@ fun CaptionStylePreviewCard(
                     color = if (timeline.isSample) palette.textSecondary else palette.successGreen,
                     fontFamily = InterFont,
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = 11.sp
+                    fontSize = 11.sp,
+                    maxLines = 1
                 )
             }
         }
@@ -159,7 +153,7 @@ fun CaptionStylePreviewCard(
                 .fillMaxWidth()
                 .height(94.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .background(Color.Black.copy(alpha = 0.88f))
+                .background(Color(styleSettings.previewBackgroundColorArgb.toInt()))
                 .border(1.dp, palette.borderSubtle, RoundedCornerShape(12.dp))
                 .padding(horizontal = 10.dp, vertical = 8.dp)
                 .testTag("caption_preview_stage"),

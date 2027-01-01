@@ -249,6 +249,7 @@ fun CaptionScreen(
                     CaptionStylePreviewCard(
                         segments = successResult?.segments.orEmpty(),
                         styleSettings = state.styleSettings,
+                        onUpdateStyleSettings = onUpdateStyleSettings,
                         isSample = successResult?.isSample ?: true
                     )
                 }

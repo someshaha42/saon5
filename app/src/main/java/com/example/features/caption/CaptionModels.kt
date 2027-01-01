@@ -54,6 +54,8 @@ data class CaptionStyleSettings(
     val highlightColorArgb: Long = 0xFFD6FF1AL,
     val highlightRadiusPercent: Int = 28,
     val highlightSizePercent: Int = 24,
+    // Preview stage background color (defaults to Green)
+    val previewBackgroundColorArgb: Long = 0xFF00C853L,
     // Emoji tab: independent display toggle (emojis are always generated in background)
     val emojiEnabled: Boolean = false,
     // Color tab: 1. Text Color
