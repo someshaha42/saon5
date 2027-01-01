@@ -377,6 +377,26 @@ object CaptionTextProcessor {
     }
 
     /**
+     * Computes word-level emojis for manually edited caption text without altering or
+     * stripping any characters from the user's edited wording.
+     */
+    fun detectWordEmojisForText(text: String): Map<Int, String> {
+        val cleaned = text.trim()
+        if (cleaned.isEmpty()) return emptyMap()
+        val words = cleaned.split(whitespaceRegex).filter { it.isNotEmpty() }
+        val emojiMap = LinkedHashMap<Int, String>()
+        words.forEachIndexed { idx, token ->
+            val hasCurrencySymbol = currencyRegex.containsMatchIn(token)
+            val lookupKey = token.replace(nonWordSymbolRegex, "").lowercase()
+            val candidate = if (hasCurrencySymbol) "💵" else wordEmojiMap[lookupKey]
+            if (candidate != null && candidate !in blockedSymbolEmojis) {
+                emojiMap[idx] = candidate
+            }
+        }
+        return emojiMap
+    }
+
+    /**
      * Splits raw Whisper segments on sentence boundaries, extracts per-word emojis FIRST,
      * and strips ALL symbols/punctuation from the resulting [CaptionSegment] texts.
      */

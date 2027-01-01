@@ -187,7 +187,8 @@ class MainActivity : ComponentActivity() {
                             onSaveSrtUri = { captionViewModel.saveSrtToUri(it) },
                             onCopySrt = { captionViewModel.copySrtToClipboard() },
                             onDismissStatusMessage = { captionViewModel.clearStatusMessage() },
-                            onUpdateStyleSettings = { captionViewModel.updateStyleSettings(it) }
+                            onUpdateStyleSettings = { captionViewModel.updateStyleSettings(it) },
+                            onEditSegment = { index, text -> captionViewModel.updateSegmentText(index, text) }
                         )
                     }
                 }

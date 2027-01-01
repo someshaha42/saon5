@@ -32,12 +32,19 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -73,7 +80,8 @@ fun CaptionScreen(
     onSaveSrtUri: (android.net.Uri) -> Unit,
     onCopySrt: () -> Unit,
     onDismissStatusMessage: () -> Unit,
-    onUpdateStyleSettings: ((CaptionStyleSettings) -> CaptionStyleSettings) -> Unit
+    onUpdateStyleSettings: ((CaptionStyleSettings) -> CaptionStyleSettings) -> Unit,
+    onEditSegment: (Int, String) -> Unit
 ) {
     val palette = LocalS5Palette.current
 
@@ -90,6 +98,7 @@ fun CaptionScreen(
     }
 
     val successResult = (state.processingState as? CaptionProcessingState.Success)?.result
+    var editingSegment by remember { mutableStateOf<CaptionSegment?>(null) }
 
     Column(
         modifier = Modifier
@@ -294,7 +303,8 @@ fun CaptionScreen(
                         ) { segment ->
                             CaptionSegmentRow(
                                 segment = segment,
-                                showEmojis = state.styleSettings.emojiEnabled
+                                showEmojis = state.styleSettings.emojiEnabled,
+                                onEditClick = { editingSegment = segment }
                             )
                         }
                     }
@@ -313,6 +323,18 @@ fun CaptionScreen(
                 onSelectCaption = {}
             )
         }
+    }
+
+    val activeEditSegment = editingSegment
+    if (activeEditSegment != null) {
+        CaptionEditDialog(
+            segment = activeEditSegment,
+            onDismiss = { editingSegment = null },
+            onSave = { updatedText ->
+                onEditSegment(activeEditSegment.index, updatedText)
+                editingSegment = null
+            }
+        )
     }
 }
 
@@ -977,7 +999,8 @@ private fun CaptionResultsHeaderCard(
 @Composable
 private fun CaptionSegmentRow(
     segment: CaptionSegment,
-    showEmojis: Boolean
+    showEmojis: Boolean,
+    onEditClick: () -> Unit
 ) {
     val palette = LocalS5Palette.current
     Column(
@@ -986,8 +1009,8 @@ private fun CaptionSegmentRow(
             .clip(RoundedCornerShape(12.dp))
             .background(palette.cardSurface)
             .border(1.dp, palette.divider, RoundedCornerShape(12.dp))
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+            .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -999,22 +1022,154 @@ private fun CaptionSegmentRow(
                 color = palette.accentBlue,
                 fontFamily = JetBrainsMonoFont,
                 fontSize = 11.sp,
-                fontWeight = FontWeight.Medium
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.weight(1f)
             )
-            Text(
-                text = "#${segment.index}",
-                color = palette.textMuted,
-                fontFamily = JetBrainsMonoFont,
-                fontSize = 10.sp
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "#${segment.index}",
+                    color = palette.textMuted,
+                    fontFamily = JetBrainsMonoFont,
+                    fontSize = 10.sp
+                )
+                IconButton(
+                    onClick = onEditClick,
+                    modifier = Modifier.testTag("caption_edit_segment_${segment.index}")
+                ) {
+                    Icon(
+                        imageVector = AppIcons.Common.editOutlined,
+                        contentDescription = stringResource(R.string.cd_caption_edit_segment, segment.index),
+                        tint = palette.accentBlue,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
         }
         Text(
             text = SrtFormatter.renderSegmentText(segment, includeEmojis = showEmojis),
             color = palette.textPrimary,
             fontFamily = InterFont,
             fontSize = 14.sp,
-            lineHeight = 20.sp
+            lineHeight = 20.sp,
+            modifier = Modifier.padding(end = 10.dp)
         )
+    }
+}
+
+@Composable
+private fun CaptionEditDialog(
+    segment: CaptionSegment,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit
+) {
+    val palette = LocalS5Palette.current
+    var draftText by remember(segment.index, segment.text) { mutableStateOf(segment.text) }
+    val canSave = draftText.trim().isNotEmpty()
+
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .background(palette.cardSurface)
+                .border(1.dp, palette.borderSubtle, RoundedCornerShape(20.dp))
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.caption_edit_dialog_title, segment.index),
+                    color = palette.textPrimary,
+                    fontFamily = InterFont,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 16.sp
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(palette.accentBlueSurface)
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = "${SrtFormatter.formatTimestampMs(segment.startMs)} → ${SrtFormatter.formatTimestampMs(segment.endMs)}",
+                        color = palette.accentBlue,
+                        fontFamily = JetBrainsMonoFont,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = draftText,
+                onValueChange = { draftText = it },
+                label = {
+                    Text(
+                        text = stringResource(R.string.caption_edit_text_label),
+                        fontFamily = InterFont,
+                        fontSize = 12.sp
+                    )
+                },
+                minLines = 3,
+                maxLines = 6,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = palette.accentBlue,
+                    unfocusedBorderColor = palette.borderSubtle,
+                    focusedLabelColor = palette.accentBlue,
+                    unfocusedLabelColor = palette.textSecondary,
+                    focusedTextColor = palette.textPrimary,
+                    unfocusedTextColor = palette.textPrimary,
+                    cursorColor = palette.accentBlue
+                ),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("caption_edit_text_input")
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("caption_edit_cancel_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.action_cancel),
+                        color = palette.textSecondary,
+                        fontFamily = InterFont,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 14.sp
+                    )
+                }
+                Button(
+                    onClick = { onSave(draftText) },
+                    enabled = canSave,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = palette.accentBlue,
+                        contentColor = palette.onPrimaryAction,
+                        disabledContainerColor = palette.cardElevated,
+                        disabledContentColor = palette.textMuted
+                    ),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("caption_edit_save_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.caption_edit_save),
+                        fontFamily = InterFont,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp
+                    )
+                }
+            }
+        }
     }
 }
 

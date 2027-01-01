@@ -146,4 +146,8 @@
     <string name="caption_tab_emoji">Emoji</string>
     <string name="caption_emoji_toggle_label">Show Emojis</string>
     <string name="caption_emoji_hint">Matching word emojis are always prepared during caption generation. Turn this ON to display each emoji beside its matching word, or OFF to hide them.</string>
+    <string name="caption_edit_dialog_title">Edit Caption #%1$d</string>
+    <string name="caption_edit_text_label">Caption text</string>
+    <string name="caption_edit_save">Save</string>
+    <string name="cd_caption_edit_segment">Edit caption %1$d</string>
 </resources>

@@ -316,6 +316,34 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(statusMessage = "SRT copied to clipboard.") }
     }
 
+    fun updateSegmentText(segmentIndex: Int, newText: String) {
+        val cleaned = newText.replace(Regex("\\s+"), " ").trim()
+        if (cleaned.isEmpty()) return
+        _uiState.update { st ->
+            val success = st.processingState as? CaptionProcessingState.Success ?: return@update st
+            val updatedRaw = success.result.segments.map { seg ->
+                if (seg.index == segmentIndex) {
+                    seg.copy(
+                        text = cleaned,
+                        wordEmojis = CaptionTextProcessor.detectWordEmojisForText(cleaned)
+                    )
+                } else {
+                    seg
+                }
+            }
+            val normalized = SrtFormatter.normalizeSegments(updatedRaw)
+            val updatedSrt = SrtFormatter.formatSrt(normalized, includeEmojis = false)
+            st.copy(
+                processingState = CaptionProcessingState.Success(
+                    success.result.copy(
+                        segments = normalized,
+                        srtContent = updatedSrt
+                    )
+                )
+            )
+        }
+    }
+
     fun clearStatusMessage() {
         _uiState.update { it.copy(statusMessage = null) }
     }
