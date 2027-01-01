@@ -207,9 +207,13 @@ class MainActivity : ComponentActivity() {
                             onSelectAudioTab = { viewModel.openAudio() },
                             onSelectUpscaleTab = { viewModel.openUpscale() },
                             onBack = { viewModel.closeCaption() },
-                            onSelectModel = { captionViewModel.selectModel(it) },
-                            onImportModelUri = { captionViewModel.importOrReplaceModel(it) },
+                            onSelectLanguage = { captionViewModel.selectLanguage(it) },
+                            onImportModelsZipUri = { captionViewModel.importModelsZip(it) },
+                            onImportSingleModelUri = { uri, lang, part ->
+                                captionViewModel.importSingleModel(uri, lang, part)
+                            },
                             onCancelModelImport = { captionViewModel.cancelModelImport() },
+                            onDismissImportError = { captionViewModel.dismissImportError() },
                             onStartCaptioning = { captionViewModel.startCaptioning() },
                             onCancelCaptioning = { captionViewModel.cancelCaptioning() },
                             onSaveSrtUri = { captionViewModel.saveSrtToUri(it) },

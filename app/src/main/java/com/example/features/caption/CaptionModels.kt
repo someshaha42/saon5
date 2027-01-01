@@ -5,29 +5,91 @@ import com.example.core.export.ExportState
 import com.example.core.model.LayerType
 import kotlinx.serialization.Serializable
 
-object WhisperModelSpec {
-    const val MODEL_FILE_NAME = "ggml-small.bin"
-    const val MODEL_DIR_NAME = "whisper"
-    const val MODEL_META_FILE_NAME = "model_meta.json"
-    const val TEMP_IMPORT_FILE_NAME = "ggml-small.bin.importing"
+object WhisperOnnxSpec {
+    const val MODEL_DIR_NAME = "whisper_onnx"
+    const val FONTS_PARENT_DIR_NAME = "whisper"
+    const val MANIFEST_FILE_NAME = "whisper_onnx_manifest.json"
+    const val LANGUAGE_FILE_NAME = "caption_language.txt"
     const val STYLE_SETTINGS_FILE_NAME = "caption_style.json"
-    const val MODEL_CHOICE_FILE_NAME = "caption_model_choice.txt"
-    const val TARGET_SAMPLE_RATE = 16_000
-}
-
-object AuroraAsrSpec {
-    const val ASSET_DIR = "aurora_asr"
-    const val MODEL_DIR_NAME = "aurora_asr"
-    const val MODEL_FILE_NAME = "model.onnx"
-    const val VOCAB_FILE_NAME = "vocab.json"
-    const val BPE_FILE_NAME = "bpe256.model"
     const val TARGET_SAMPLE_RATE = 16_000
 }
 
 @Serializable
-enum class CaptionModelChoice {
-    AURORA_ASR_1M,
-    WHISPER_SMALL
+enum class CaptionLanguage(
+    val code: String,
+    val displayName: String,
+    val nativeLabel: String
+) {
+    ENGLISH("en", "English", "English"),
+    HINDI("hi", "Hindi", "हिन्दी"),
+    BENGALI("bn", "Bengali", "বাংলা")
+}
+
+@Serializable
+enum class WhisperOnnxPart(val label: String) {
+    ENCODER("Encoder"),
+    DECODER("Decoder")
+}
+
+@Serializable
+data class WhisperSlotInfo(
+    val language: CaptionLanguage,
+    val part: WhisperOnnxPart,
+    val originalFileName: String,
+    val storedFileName: String,
+    val filePath: String,
+    val sizeBytes: Long,
+    val importedAtMillis: Long
+)
+
+@Serializable
+data class WhisperOnnxManifest(
+    val slots: Map<String, WhisperSlotInfo> = emptyMap()
+) {
+    fun getSlot(language: CaptionLanguage, part: WhisperOnnxPart): WhisperSlotInfo? {
+        return slots[slotKey(language, part)]
+    }
+
+    fun isLanguageReady(language: CaptionLanguage): Boolean {
+        return getSlot(language, WhisperOnnxPart.ENCODER) != null &&
+            getSlot(language, WhisperOnnxPart.DECODER) != null
+    }
+
+    val readyLanguageCount: Int
+        get() = CaptionLanguage.entries.count { isLanguageReady(it) }
+
+    fun totalSizeBytes(language: CaptionLanguage): Long {
+        val enc = getSlot(language, WhisperOnnxPart.ENCODER)?.sizeBytes ?: 0L
+        val dec = getSlot(language, WhisperOnnxPart.DECODER)?.sizeBytes ?: 0L
+        return enc + dec
+    }
+
+    val totalSizeBytesAll: Long
+        get() = slots.values.sumOf { it.sizeBytes }
+
+    fun missingParts(language: CaptionLanguage): List<WhisperOnnxPart> {
+        return WhisperOnnxPart.entries.filter { getSlot(language, it) == null }
+    }
+
+    companion object {
+        fun slotKey(language: CaptionLanguage, part: WhisperOnnxPart): String {
+            return "${language.code}_${part.name.lowercase()}"
+        }
+    }
+}
+
+sealed interface WhisperImportState {
+    data object Idle : WhisperImportState
+
+    data class Importing(
+        val progress: Int,
+        val stage: String
+    ) : WhisperImportState
+
+    data class Error(
+        val message: String,
+        val details: String? = null
+    ) : WhisperImportState
 }
 
 @Serializable
@@ -117,36 +179,6 @@ data class ImportedCaptionFont(
     val addedAtMillis: Long = 0L
 )
 
-@Serializable
-data class ImportedModelMetadata(
-    val fileName: String,
-    val sizeBytes: Long,
-    val importedAtMillis: Long
-)
-
-sealed interface CaptionModelState {
-    data object Checking : CaptionModelState
-
-    data object Missing : CaptionModelState
-
-    data class Importing(
-        val progress: Int,
-        val stage: String
-    ) : CaptionModelState
-
-    data class Ready(
-        val fileName: String,
-        val filePath: String,
-        val sizeBytes: Long,
-        val importedAtMillis: Long
-    ) : CaptionModelState
-
-    data class Error(
-        val message: String,
-        val details: String? = null
-    ) : CaptionModelState
-}
-
 /**
  * Represents the currently selected editor timeline layer bound to the Caption tool.
  * Audio is extracted automatically from VIDEO/AUDIO layers — no separate audio import needed.
@@ -226,7 +258,10 @@ data class CaptionPreviewStageMetrics(
 )
 
 data class CaptionUiState(
-    val modelState: CaptionModelState = CaptionModelState.Checking,
+    val selectedLanguage: CaptionLanguage = CaptionLanguage.ENGLISH,
+    val manifest: WhisperOnnxManifest = WhisperOnnxManifest(),
+    val isCheckingModels: Boolean = true,
+    val importState: WhisperImportState = WhisperImportState.Idle,
     val processingState: CaptionProcessingState = CaptionProcessingState.Idle,
     val layerTarget: CaptionLayerTarget = CaptionLayerTarget.NoProject,
     val styleSettings: CaptionStyleSettings = CaptionStyleSettings(),
@@ -234,22 +269,17 @@ data class CaptionUiState(
     val previewStageMetrics: CaptionPreviewStageMetrics = CaptionPreviewStageMetrics(),
     val videoExportState: ExportState = ExportState.Idle,
     val statusMessage: String? = null,
-    val engineAvailable: Boolean = true,
-    val engineInfo: String = "whisper.cpp 1.9.6 (CPU ARM64)",
-    val engineLoadError: String? = null,
-    val selectedModel: CaptionModelChoice = CaptionModelChoice.WHISPER_SMALL,
-    val auroraReady: Boolean = false,
-    val auroraSizeBytes: Long = 0L,
-    val auroraError: String? = null
+    val engineInfo: String = "ONNX Runtime CPU (Whisper Small)"
 ) {
-    val isModelReady: Boolean get() = modelState is CaptionModelState.Ready
-    val isImportingModel: Boolean get() = modelState is CaptionModelState.Importing
-    val isProcessing: Boolean get() = processingState is CaptionProcessingState.Running
-    val isSelectedModelReady: Boolean
-        get() = when (selectedModel) {
-            CaptionModelChoice.AURORA_ASR_1M -> auroraReady
-            CaptionModelChoice.WHISPER_SMALL -> engineAvailable && isModelReady
-        }
+    val isSelectedLanguageReady: Boolean
+        get() = manifest.isLanguageReady(selectedLanguage)
+    val isImportingModel: Boolean
+        get() = importState is WhisperImportState.Importing
+    val isProcessing: Boolean
+        get() = processingState is CaptionProcessingState.Running
     val canStartCaptioning: Boolean
-        get() = isSelectedModelReady && layerTarget is CaptionLayerTarget.Ready && !isProcessing && !isImportingModel
+        get() = isSelectedLanguageReady &&
+            layerTarget is CaptionLayerTarget.Ready &&
+            !isProcessing &&
+            !isImportingModel
 }

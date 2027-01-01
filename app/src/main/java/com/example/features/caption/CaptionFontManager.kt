@@ -33,7 +33,7 @@ data class ResolvedCaptionFont(
 class CaptionFontManager(private val context: Context) {
 
     private val fontsDir: File
-        get() = File(File(context.filesDir, WhisperModelSpec.MODEL_DIR_NAME), "fonts").apply {
+        get() = File(File(context.filesDir, WhisperOnnxSpec.FONTS_PARENT_DIR_NAME), "fonts").apply {
             mkdirs()
         }
 

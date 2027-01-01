@@ -19,7 +19,7 @@ import kotlin.math.min
  * without modifying or re-encoding the original file.
  */
 object AudioPcmDecoder {
-    private const val TARGET_SAMPLE_RATE = WhisperModelSpec.TARGET_SAMPLE_RATE // 16_000
+    private const val TARGET_SAMPLE_RATE = WhisperOnnxSpec.TARGET_SAMPLE_RATE // 16_000
     private const val TIMEOUT_US = 10_000L
     // Safety cap: ~90 minutes at 16 kHz mono float (~345 MB) prevents runaway OOM on huge corrupt streams
     private const val MAX_OUTPUT_SAMPLES = 90 * 60 * TARGET_SAMPLE_RATE

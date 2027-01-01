@@ -24,19 +24,16 @@ import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 
 class CaptionViewModel(application: Application) : AndroidViewModel(application) {
-    private val modelManager = WhisperModelManager(application.applicationContext)
+    private val modelManager = WhisperOnnxModelManager(application.applicationContext)
     private val fontManager = CaptionFontManager(application.applicationContext)
-    private val engine = WhisperCaptionEngine(application.applicationContext, modelManager)
-    private val auroraEngine = AuroraAsrEngine(application.applicationContext)
+    private val engine = WhisperOnnxEngine(application.applicationContext)
 
     private val _uiState = MutableStateFlow(
         CaptionUiState(
             processingState = CaptionProcessingState.Success(
                 CaptionTimingEngine.createSampleJobResult()
             ),
-            engineAvailable = WhisperNativeBridge.isLibraryLoaded,
-            engineInfo = engine.getEngineInfo(),
-            engineLoadError = WhisperNativeBridge.loadError
+            engineInfo = engine.getEngineInfo()
         )
     )
     val uiState: StateFlow<CaptionUiState> = _uiState.asStateFlow()
@@ -44,13 +41,13 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
     private val styleJson = Json { ignoreUnknownKeys = true }
     private val styleSettingsFile: File
         get() = File(
-            File(getApplication<Application>().filesDir, WhisperModelSpec.MODEL_DIR_NAME),
-            WhisperModelSpec.STYLE_SETTINGS_FILE_NAME
+            File(getApplication<Application>().filesDir, WhisperOnnxSpec.MODEL_DIR_NAME),
+            WhisperOnnxSpec.STYLE_SETTINGS_FILE_NAME
         )
-    private val modelChoiceFile: File
+    private val legacyStyleSettingsFile: File
         get() = File(
-            File(getApplication<Application>().filesDir, WhisperModelSpec.MODEL_DIR_NAME),
-            WhisperModelSpec.MODEL_CHOICE_FILE_NAME
+            File(getApplication<Application>().filesDir, WhisperOnnxSpec.FONTS_PARENT_DIR_NAME),
+            WhisperOnnxSpec.STYLE_SETTINGS_FILE_NAME
         )
 
     private var importJob: Job? = null
@@ -61,53 +58,8 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
 
     init {
         refreshModelState()
-        loadAuroraState()
         loadStyleSettings()
         loadImportedFonts()
-    }
-
-    private fun loadAuroraState() {
-        viewModelScope.launch {
-            val (status, savedChoice) = withContext(Dispatchers.IO) {
-                val st = auroraEngine.ensureAssetsExtracted()
-                val choice = runCatching {
-                    val f = modelChoiceFile
-                    if (f.isFile) CaptionModelChoice.valueOf(f.readText(Charsets.UTF_8).trim())
-                    else null
-                }.getOrNull()
-                st to choice
-            }
-            _uiState.update { current ->
-                val resolvedChoice = when {
-                    savedChoice != null -> savedChoice
-                    status.isReady && current.modelState !is CaptionModelState.Ready -> CaptionModelChoice.AURORA_ASR_1M
-                    else -> current.selectedModel
-                }
-                current.copy(
-                    auroraReady = status.isReady,
-                    auroraSizeBytes = status.totalSizeBytes,
-                    auroraError = status.errorMessage,
-                    selectedModel = resolvedChoice
-                )
-            }
-        }
-    }
-
-    fun selectModel(choice: CaptionModelChoice) {
-        if (_uiState.value.isProcessing || _uiState.value.isImportingModel) {
-            _uiState.update {
-                it.copy(statusMessage = "Wait for the active task to finish before switching models.")
-            }
-            return
-        }
-        _uiState.update { it.copy(selectedModel = choice, statusMessage = null) }
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                val f = modelChoiceFile
-                f.parentFile?.mkdirs()
-                f.writeText(choice.name, Charsets.UTF_8)
-            }
-        }
     }
 
     private fun loadImportedFonts() {
@@ -185,11 +137,13 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             val loaded = withContext(Dispatchers.IO) {
                 runCatching {
-                    val file = styleSettingsFile
-                    if (file.isFile) {
-                        styleJson.decodeFromString<CaptionStyleSettings>(file.readText(Charsets.UTF_8))
-                    } else {
-                        null
+                    val file = when {
+                        styleSettingsFile.isFile -> styleSettingsFile
+                        legacyStyleSettingsFile.isFile -> legacyStyleSettingsFile
+                        else -> null
+                    }
+                    file?.let {
+                        styleJson.decodeFromString<CaptionStyleSettings>(it.readText(Charsets.UTF_8))
                     }
                 }.getOrNull()
             }
@@ -219,18 +173,6 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun updateRowView(mode: CaptionRowViewMode) {
-        val updated = _uiState.value.styleSettings.copy(rowView = mode)
-        _uiState.update { it.copy(styleSettings = updated) }
-        persistStyleSettings(updated)
-    }
-
-    fun updateHighlightColor(colorArgb: Long) {
-        val updated = _uiState.value.styleSettings.copy(highlightColorArgb = colorArgb)
-        _uiState.update { it.copy(styleSettings = updated) }
-        persistStyleSettings(updated)
-    }
-
     fun updateStyleSettings(transform: (CaptionStyleSettings) -> CaptionStyleSettings) {
         val updated = transform(_uiState.value.styleSettings)
         _uiState.update { it.copy(styleSettings = updated) }
@@ -240,9 +182,25 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
     fun refreshModelState() {
         if (_uiState.value.isImportingModel || _uiState.value.isProcessing) return
         viewModelScope.launch {
-            _uiState.update { it.copy(modelState = CaptionModelState.Checking) }
-            val state = withContext(Dispatchers.IO) { modelManager.loadPersistedState() }
-            _uiState.update { it.copy(modelState = state) }
+            _uiState.update { it.copy(isCheckingModels = true) }
+            val (manifest, savedLang) = withContext(Dispatchers.IO) {
+                modelManager.loadManifest() to modelManager.loadSelectedLanguage()
+            }
+            _uiState.update {
+                it.copy(
+                    manifest = manifest,
+                    selectedLanguage = savedLang,
+                    isCheckingModels = false
+                )
+            }
+        }
+    }
+
+    fun selectLanguage(language: CaptionLanguage) {
+        if (_uiState.value.selectedLanguage == language) return
+        _uiState.update { it.copy(selectedLanguage = language) }
+        viewModelScope.launch(Dispatchers.IO) {
+            modelManager.saveSelectedLanguage(language)
         }
     }
 
@@ -270,34 +228,32 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun importOrReplaceModel(uri: Uri) {
+    fun importModelsZip(uri: Uri) {
         if (_uiState.value.isProcessing) {
             _uiState.update {
-                it.copy(statusMessage = "Cancel the active caption job before replacing the model.")
+                it.copy(statusMessage = "Cancel the active caption job before importing models.")
             }
             return
         }
         if (_uiState.value.isImportingModel) return
 
         cancelImportFlag.set(false)
-        val previousModelState = _uiState.value.modelState
-
         importJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
-                    modelState = CaptionModelState.Importing(1, "Preparing model import…"),
+                    importState = WhisperImportState.Importing(1, "Opening archive…"),
                     statusMessage = null
                 )
             }
 
-            val result = withContext(Dispatchers.IO) {
-                modelManager.importModel(
+            val outcome = withContext(Dispatchers.IO) {
+                modelManager.importFromZipUri(
                     sourceUri = uri,
                     isCancelled = { cancelImportFlag.get() },
                     onProgress = { pct, stage ->
                         _uiState.update { current ->
                             if (current.isImportingModel) {
-                                current.copy(modelState = CaptionModelState.Importing(pct, stage))
+                                current.copy(importState = WhisperImportState.Importing(pct, stage))
                             } else {
                                 current
                             }
@@ -306,26 +262,83 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
                 )
             }
 
-            if (result is CaptionModelState.Ready) {
+            if (outcome.success) {
                 withContext(Dispatchers.IO) { engine.releaseModel() }
                 _uiState.update {
                     it.copy(
-                        modelState = result,
-                        statusMessage = "Model imported and stored offline."
-                    )
-                }
-            } else if (result is CaptionModelState.Error && previousModelState is CaptionModelState.Ready) {
-                _uiState.update {
-                    it.copy(
-                        modelState = previousModelState,
-                        statusMessage = "Replace failed: ${result.message}" +
-                            (result.details?.let { d -> " ($d)" } ?: "")
+                        manifest = outcome.manifest,
+                        importState = WhisperImportState.Idle,
+                        statusMessage = outcome.summaryMessage
                     )
                 }
             } else {
                 _uiState.update {
                     it.copy(
-                        modelState = result,
+                        manifest = outcome.manifest,
+                        importState = WhisperImportState.Error(
+                            message = outcome.errorMessage ?: "Model import failed.",
+                            details = outcome.errorDetails
+                        ),
+                        statusMessage = null
+                    )
+                }
+            }
+        }
+    }
+
+    fun importSingleModel(uri: Uri, language: CaptionLanguage, part: WhisperOnnxPart) {
+        if (_uiState.value.isProcessing) {
+            _uiState.update {
+                it.copy(statusMessage = "Cancel the active caption job before replacing a model.")
+            }
+            return
+        }
+        if (_uiState.value.isImportingModel) return
+
+        cancelImportFlag.set(false)
+        importJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    importState = WhisperImportState.Importing(1, "Preparing ${language.displayName} ${part.label}…"),
+                    statusMessage = null
+                )
+            }
+
+            val outcome = withContext(Dispatchers.IO) {
+                modelManager.importSingleModel(
+                    sourceUri = uri,
+                    language = language,
+                    part = part,
+                    isCancelled = { cancelImportFlag.get() },
+                    onProgress = { pct, stage ->
+                        _uiState.update { current ->
+                            if (current.isImportingModel) {
+                                current.copy(importState = WhisperImportState.Importing(pct, stage))
+                            } else {
+                                current
+                            }
+                        }
+                    }
+                )
+            }
+
+            if (outcome.success) {
+                withContext(Dispatchers.IO) { engine.releaseModel() }
+                _uiState.update {
+                    it.copy(
+                        manifest = outcome.manifest,
+                        importState = WhisperImportState.Idle,
+                        statusMessage = outcome.summaryMessage
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        manifest = outcome.manifest,
+                        importState = WhisperImportState.Error(
+                            message = outcome.errorMessage ?: "Import failed.",
+                            details = outcome.errorDetails
+                        ),
                         statusMessage = null
                     )
                 }
@@ -337,69 +350,69 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
         cancelImportFlag.set(true)
     }
 
+    fun dismissImportError() {
+        if (_uiState.value.importState is WhisperImportState.Error) {
+            _uiState.update { it.copy(importState = WhisperImportState.Idle) }
+        }
+    }
+
     fun startCaptioning() {
         val current = _uiState.value
+        val language = current.selectedLanguage
+        val encoderFile = modelManager.getSlotFile(current.manifest, language, WhisperOnnxPart.ENCODER)
+        val decoderFile = modelManager.getSlotFile(current.manifest, language, WhisperOnnxPart.DECODER)
         val readyTarget = current.layerTarget as? CaptionLayerTarget.Ready ?: return
+        if (encoderFile == null || decoderFile == null) {
+            _uiState.update {
+                it.copy(
+                    statusMessage = "Please import ${language.displayName} Encoder & Decoder models first."
+                )
+            }
+            return
+        }
         if (current.isProcessing || current.isImportingModel) return
-
-        val selectedModel = current.selectedModel
-        val whisperModelReady = current.modelState as? CaptionModelState.Ready
-        if (selectedModel == CaptionModelChoice.WHISPER_SMALL && whisperModelReady == null) return
-        if (selectedModel == CaptionModelChoice.AURORA_ASR_1M && !current.auroraReady) return
 
         captionJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     processingState = CaptionProcessingState.Running(
                         progress = 1,
-                        stage = "Preparing offline pipeline…",
+                        stage = "Preparing ${language.displayName} ONNX pipeline…",
                         sourceName = readyTarget.layerName
                     ),
                     statusMessage = null
                 )
             }
 
-            val onProgressCallback: (Int, String) -> Unit = { pct, stage ->
-                _uiState.update { st ->
-                    if (st.isProcessing) {
-                        st.copy(
-                            processingState = CaptionProcessingState.Running(
-                                progress = pct,
-                                stage = stage,
-                                sourceName = readyTarget.layerName
-                            )
-                        )
-                    } else {
-                        st
-                    }
-                }
-            }
-
             val outcome = withContext(Dispatchers.IO) {
-                when (selectedModel) {
-                    CaptionModelChoice.AURORA_ASR_1M -> {
-                        auroraEngine.processLayerAudio(
-                            layerId = readyTarget.layerId,
-                            mediaUri = readyTarget.mediaUri,
-                            sourceName = readyTarget.layerName,
-                            onProgress = onProgressCallback
-                        )
+                engine.processLayerAudio(
+                    layerId = readyTarget.layerId,
+                    mediaUri = readyTarget.mediaUri,
+                    sourceName = readyTarget.layerName,
+                    language = language,
+                    encoderFile = encoderFile,
+                    decoderFile = decoderFile,
+                    onProgress = { pct, stage ->
+                        _uiState.update { st ->
+                            if (st.isProcessing) {
+                                st.copy(
+                                    processingState = CaptionProcessingState.Running(
+                                        progress = pct,
+                                        stage = stage,
+                                        sourceName = readyTarget.layerName
+                                    )
+                                )
+                            } else {
+                                st
+                            }
+                        }
                     }
-                    CaptionModelChoice.WHISPER_SMALL -> {
-                        engine.processLayerAudio(
-                            layerId = readyTarget.layerId,
-                            mediaUri = readyTarget.mediaUri,
-                            sourceName = readyTarget.layerName,
-                            modelPath = whisperModelReady!!.filePath,
-                            onProgress = onProgressCallback
-                        )
-                    }
-                }
+                )
             }
 
             _uiState.update { st ->
                 when (outcome) {
-                    is WhisperCaptionEngine.EngineOutcome.Success -> st.copy(
+                    is WhisperOnnxEngine.EngineOutcome.Success -> st.copy(
                         processingState = CaptionProcessingState.Success(outcome.result),
                         statusMessage = if (outcome.result.segments.isEmpty()) {
                             "No speech detected in this layer."
@@ -407,11 +420,11 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
                             null
                         }
                     )
-                    is WhisperCaptionEngine.EngineOutcome.Cancelled -> st.copy(
+                    is WhisperOnnxEngine.EngineOutcome.Cancelled -> st.copy(
                         processingState = CaptionProcessingState.Cancelled(outcome.message),
                         statusMessage = null
                     )
-                    is WhisperCaptionEngine.EngineOutcome.Error -> st.copy(
+                    is WhisperOnnxEngine.EngineOutcome.Error -> st.copy(
                         processingState = CaptionProcessingState.Error(outcome.message),
                         statusMessage = null
                     )
@@ -422,7 +435,6 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
 
     fun cancelCaptioning() {
         engine.requestCancel()
-        auroraEngine.requestCancel()
         _uiState.update { st ->
             val running = st.processingState as? CaptionProcessingState.Running ?: return@update st
             st.copy(
@@ -562,12 +574,10 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
     override fun onCleared() {
         cancelImportFlag.set(true)
         engine.requestCancel()
-        auroraEngine.requestCancel()
         importJob?.cancel()
         captionJob?.cancel()
         videoExportJob?.cancel()
         engine.releaseModel()
-        auroraEngine.release()
         super.onCleared()
     }
 }

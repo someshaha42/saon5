@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -28,6 +29,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -36,6 +39,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -66,9 +70,9 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
- * Offline Caption Screen powered by the locally integrated official whisper.cpp + GGML CPU engine.
- * Extracts audio directly from the currently selected VIDEO or AUDIO layer in the editor timeline —
- * no separate audio import required. Transcribes directly in the spoken language with no translation.
+ * Offline Caption Screen powered by pure Kotlin + ONNX Runtime CPU Whisper Small models
+ * (English, Hindi, and Bengali — imported by the user as a combined ZIP or individual files).
+ * Extracts audio directly from the currently selected VIDEO or AUDIO layer in the editor timeline.
  */
 @Composable
 fun CaptionScreen(
@@ -80,9 +84,11 @@ fun CaptionScreen(
     onSelectAudioTab: () -> Unit = {},
     onSelectUpscaleTab: () -> Unit = {},
     onBack: () -> Unit,
-    onSelectModel: (CaptionModelChoice) -> Unit = {},
-    onImportModelUri: (android.net.Uri) -> Unit,
+    onSelectLanguage: (CaptionLanguage) -> Unit,
+    onImportModelsZipUri: (android.net.Uri) -> Unit,
+    onImportSingleModelUri: (android.net.Uri, CaptionLanguage, WhisperOnnxPart) -> Unit,
     onCancelModelImport: () -> Unit,
+    onDismissImportError: () -> Unit,
     onStartCaptioning: () -> Unit,
     onCancelCaptioning: () -> Unit,
     onSaveSrtUri: (android.net.Uri) -> Unit,
@@ -98,11 +104,22 @@ fun CaptionScreen(
     onResetVideoExportState: () -> Unit
 ) {
     val palette = LocalS5Palette.current
+    var pendingSingleSlot by remember { mutableStateOf<Pair<CaptionLanguage, WhisperOnnxPart>?>(null) }
 
-    val modelPickerLauncher = rememberLauncherForActivityResult(
+    val zipPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null) onImportModelUri(uri)
+        if (uri != null) onImportModelsZipUri(uri)
+    }
+
+    val singleModelPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val slot = pendingSingleSlot
+        pendingSingleSlot = null
+        if (uri != null && slot != null) {
+            onImportSingleModelUri(uri, slot.first, slot.second)
+        }
     }
 
     val fontPickerLauncher = rememberLauncherForActivityResult(
@@ -212,15 +229,6 @@ fun CaptionScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                if (state.selectedModel == CaptionModelChoice.WHISPER_SMALL && !state.engineAvailable) {
-                    item(key = "engine_error") {
-                        CaptionErrorBanner(
-                            title = "Offline engine unavailable",
-                            message = state.engineLoadError ?: "libwhisper_jni.so could not be loaded on this ABI."
-                        )
-                    }
-                }
-
                 if (!state.statusMessage.isNullOrBlank()) {
                     item(key = "status_banner") {
                         Row(
@@ -254,22 +262,35 @@ fun CaptionScreen(
                     }
                 }
 
-                // Card 1: Speech Model Selector (Built-in AuroraASR-1M + Imported Whisper Small)
-                item(key = "model_card") {
-                    WhisperModelCard(
-                        selectedModel = state.selectedModel,
-                        auroraReady = state.auroraReady,
-                        auroraSizeBytes = state.auroraSizeBytes,
-                        auroraError = state.auroraError,
-                        modelState = state.modelState,
-                        isProcessing = state.isProcessing,
-                        onSelectModel = onSelectModel,
-                        onImportClick = { modelPickerLauncher.launch(arrayOf("*/*")) },
-                        onCancelImport = onCancelModelImport
+                // Card 1: Language Selector (Default: English; vertical list: English / Hindi / Bengali)
+                item(key = "language_card") {
+                    LanguageSelectorCard(
+                        selectedLanguage = state.selectedLanguage,
+                        manifest = state.manifest,
+                        enabled = !state.isProcessing,
+                        onSelectLanguage = onSelectLanguage
                     )
                 }
 
-                // Card 2: Selected Timeline Layer (No separate audio import)
+                // Card 2: 3-Language ONNX Whisper Models (ZIP import + optional individual slot import)
+                item(key = "model_card") {
+                    WhisperOnnxModelsCard(
+                        selectedLanguage = state.selectedLanguage,
+                        manifest = state.manifest,
+                        isCheckingModels = state.isCheckingModels,
+                        importState = state.importState,
+                        isProcessing = state.isProcessing,
+                        onImportZipClick = { zipPickerLauncher.launch(arrayOf("*/*")) },
+                        onImportSingleSlotClick = { lang, part ->
+                            pendingSingleSlot = lang to part
+                            singleModelPickerLauncher.launch(arrayOf("*/*"))
+                        },
+                        onCancelImport = onCancelModelImport,
+                        onDismissImportError = onDismissImportError
+                    )
+                }
+
+                // Card 3: Selected Timeline Layer (No separate audio import)
                 item(key = "layer_card") {
                     SelectedLayerCaptionCard(
                         state = state,
@@ -408,23 +429,158 @@ fun CaptionScreen(
 }
 
 @Composable
-private fun WhisperModelCard(
-    selectedModel: CaptionModelChoice,
-    auroraReady: Boolean,
-    auroraSizeBytes: Long,
-    auroraError: String?,
-    modelState: CaptionModelState,
-    isProcessing: Boolean,
-    onSelectModel: (CaptionModelChoice) -> Unit,
-    onImportClick: () -> Unit,
-    onCancelImport: () -> Unit
+private fun LanguageSelectorCard(
+    selectedLanguage: CaptionLanguage,
+    manifest: WhisperOnnxManifest,
+    enabled: Boolean,
+    onSelectLanguage: (CaptionLanguage) -> Unit
 ) {
     val palette = LocalS5Palette.current
-    val isImporting = modelState is CaptionModelState.Importing
-    val activeReady = when (selectedModel) {
-        CaptionModelChoice.AURORA_ASR_1M -> auroraReady
-        CaptionModelChoice.WHISPER_SMALL -> modelState is CaptionModelState.Ready
+    var expanded by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(palette.cardSurface)
+            .border(1.dp, palette.borderSubtle, RoundedCornerShape(16.dp))
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = stringResource(R.string.caption_language_label),
+                color = palette.textPrimary,
+                fontFamily = InterFont,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 15.sp
+            )
+            Text(
+                text = if (manifest.isLanguageReady(selectedLanguage)) {
+                    "${selectedLanguage.nativeLabel} • Ready offline"
+                } else {
+                    "${selectedLanguage.nativeLabel} • Model needed"
+                },
+                color = if (manifest.isLanguageReady(selectedLanguage)) {
+                    palette.successGreen
+                } else {
+                    palette.textSecondary
+                },
+                fontFamily = InterFont,
+                fontSize = 11.sp
+            )
+        }
+
+        Box {
+            Row(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(palette.cardRecessed)
+                    .border(
+                        1.dp,
+                        if (expanded) palette.accentBlue else palette.borderSubtle,
+                        RoundedCornerShape(12.dp)
+                    )
+                    .clickable(enabled = enabled) { expanded = true }
+                    .padding(horizontal = 14.dp)
+                    .testTag("caption_language_selector"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = selectedLanguage.displayName,
+                    color = if (enabled) palette.textPrimary else palette.textMuted,
+                    fontFamily = InterFont,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp
+                )
+                Icon(
+                    imageVector = AppIcons.Common.arrowDown,
+                    contentDescription = stringResource(R.string.caption_language_label),
+                    tint = palette.textSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            DropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false },
+                modifier = Modifier
+                    .background(palette.cardElevated)
+                    .testTag("caption_language_menu")
+            ) {
+                CaptionLanguage.entries.forEach { lang ->
+                    val isSelected = lang == selectedLanguage
+                    val isReady = manifest.isLanguageReady(lang)
+                    DropdownMenuItem(
+                        text = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isReady) palette.successGreen else palette.textMuted.copy(alpha = 0.45f))
+                                )
+                                Text(
+                                    text = lang.displayName,
+                                    color = if (isSelected) palette.accentBlue else palette.textPrimary,
+                                    fontFamily = InterFont,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                    fontSize = 14.sp
+                                )
+                                if (lang != CaptionLanguage.ENGLISH) {
+                                    Text(
+                                        text = lang.nativeLabel,
+                                        color = palette.textSecondary,
+                                        fontFamily = InterFont,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+                        },
+                        trailingIcon = if (isSelected) {
+                            {
+                                Icon(
+                                    imageVector = AppIcons.Common.check,
+                                    contentDescription = null,
+                                    tint = palette.accentBlue,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        } else null,
+                        onClick = {
+                            expanded = false
+                            onSelectLanguage(lang)
+                        },
+                        modifier = Modifier.testTag("caption_lang_option_${lang.code}")
+                    )
+                }
+            }
+        }
     }
+}
+
+@Composable
+private fun WhisperOnnxModelsCard(
+    selectedLanguage: CaptionLanguage,
+    manifest: WhisperOnnxManifest,
+    isCheckingModels: Boolean,
+    importState: WhisperImportState,
+    isProcessing: Boolean,
+    onImportZipClick: () -> Unit,
+    onImportSingleSlotClick: (CaptionLanguage, WhisperOnnxPart) -> Unit,
+    onCancelImport: () -> Unit,
+    onDismissImportError: () -> Unit
+) {
+    val palette = LocalS5Palette.current
+    val readyCount = manifest.readyLanguageCount
+    val isImporting = importState is WhisperImportState.Importing
 
     Column(
         modifier = Modifier
@@ -459,141 +615,49 @@ private fun WhisperModelCard(
                 )
             }
 
-            if (activeReady) {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(palette.successGreenSurface)
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (readyCount > 0) palette.successGreenSurface else palette.cardRecessed)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (readyCount == 3) {
                     Icon(
                         imageVector = AppIcons.Common.checkCircle,
                         contentDescription = null,
                         tint = palette.successGreen,
                         modifier = Modifier.size(13.dp)
                     )
-                    Text(
-                        text = stringResource(R.string.caption_model_ready_badge),
-                        color = palette.successGreen,
-                        fontFamily = InterFont,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 11.sp
-                    )
-                }
-            }
-        }
-
-        // Model selector: Built-in AuroraASR-1M vs Imported Whisper Small
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(palette.cardRecessed)
-                .border(1.dp, palette.borderSubtle, RoundedCornerShape(12.dp))
-                .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            CaptionModelSelectorChip(
-                label = stringResource(R.string.caption_model_choice_aurora),
-                subLabel = stringResource(R.string.caption_aurora_badge_builtin),
-                selected = selectedModel == CaptionModelChoice.AURORA_ASR_1M,
-                enabled = !isProcessing && !isImporting,
-                onClick = { onSelectModel(CaptionModelChoice.AURORA_ASR_1M) },
-                testTag = "caption_select_aurora_model",
-                modifier = Modifier.weight(1f)
-            )
-            CaptionModelSelectorChip(
-                label = stringResource(R.string.caption_model_choice_whisper),
-                subLabel = if (modelState is CaptionModelState.Ready) {
-                    stringResource(R.string.caption_model_ready_badge)
-                } else {
-                    stringResource(R.string.caption_import_model)
-                },
-                selected = selectedModel == CaptionModelChoice.WHISPER_SMALL,
-                enabled = !isProcessing && !isImporting,
-                onClick = { onSelectModel(CaptionModelChoice.WHISPER_SMALL) },
-                testTag = "caption_select_whisper_model",
-                modifier = Modifier.weight(1f)
-            )
-        }
-
-        if (selectedModel == CaptionModelChoice.AURORA_ASR_1M) {
-            if (auroraError != null && !auroraReady) {
-                CaptionErrorBanner(
-                    title = "AuroraASR-1M unavailable",
-                    message = auroraError
-                )
-            } else {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(palette.cardRecessed)
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.caption_model_choice_aurora),
-                            color = palette.textPrimary,
-                            fontFamily = JetBrainsMonoFont,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 13.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        val sizeText = if (auroraSizeBytes > 0L) {
-                            "${WhisperModelManager.formatSizeMb(auroraSizeBytes)} • "
-                        } else {
-                            ""
-                        }
-                        Text(
-                            text = sizeText + stringResource(R.string.caption_aurora_subtitle),
-                            color = palette.textSecondary,
-                            fontFamily = InterFont,
-                            fontSize = 11.sp
-                        )
-                    }
                 }
                 Text(
-                    text = stringResource(R.string.caption_aurora_limitations),
-                    color = palette.textSecondary,
+                    text = stringResource(R.string.caption_model_ready_badge, readyCount),
+                    color = if (readyCount > 0) palette.successGreen else palette.textSecondary,
                     fontFamily = InterFont,
-                    fontSize = 11.sp,
-                    lineHeight = 16.sp
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 11.sp
                 )
             }
-            return@Column
         }
 
-        when (modelState) {
-            is CaptionModelState.Checking -> {
-                LinearProgressIndicator(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp)),
-                    color = palette.accentBlue,
-                    trackColor = palette.cardRecessed
-                )
-                Text(
-                    text = "Checking local model storage…",
-                    color = palette.textSecondary,
-                    fontFamily = InterFont,
-                    fontSize = 12.sp
-                )
-            }
-            is CaptionModelState.Missing -> {
-                Text(
-                    text = stringResource(R.string.caption_model_missing_title),
-                    color = palette.textPrimary,
-                    fontFamily = InterFont,
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 14.sp
-                )
+        if (isCheckingModels) {
+            LinearProgressIndicator(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(2.dp)),
+                color = palette.accentBlue,
+                trackColor = palette.cardRecessed
+            )
+            Text(
+                text = "Checking local model storage…",
+                color = palette.textSecondary,
+                fontFamily = InterFont,
+                fontSize = 12.sp
+            )
+        } else {
+            if (readyCount == 0 && !isImporting) {
                 Text(
                     text = stringResource(R.string.caption_model_missing_body),
                     color = palette.textSecondary,
@@ -601,150 +665,209 @@ private fun WhisperModelCard(
                     fontSize = 12.sp,
                     lineHeight = 17.sp
                 )
-                Button(
-                    onClick = onImportClick,
-                    enabled = !isProcessing,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = palette.accentBlue,
-                        contentColor = palette.onPrimaryAction
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("caption_import_model_button")
-                ) {
-                    Icon(
-                        imageVector = AppIcons.Home.folderOpen,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = stringResource(R.string.caption_import_model),
-                        fontFamily = InterFont,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.sp
-                    )
+            }
+
+            // Compact status rows for English, Hindi, Bengali with optional direct slot import
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                CaptionLanguage.entries.forEach { lang ->
+                    val isSelected = lang == selectedLanguage
+                    val encSlot = manifest.getSlot(lang, WhisperOnnxPart.ENCODER)
+                    val decSlot = manifest.getSlot(lang, WhisperOnnxPart.DECODER)
+                    val langSize = manifest.totalSizeBytes(lang)
+                    val langReady = encSlot != null && decSlot != null
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(palette.cardRecessed)
+                            .border(
+                                width = 1.dp,
+                                color = if (isSelected) palette.accentBlue.copy(alpha = 0.65f) else palette.divider,
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                            .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = lang.displayName,
+                                    color = palette.textPrimary,
+                                    fontFamily = InterFont,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp
+                                )
+                                if (lang != CaptionLanguage.ENGLISH) {
+                                    Text(
+                                        text = lang.nativeLabel,
+                                        color = palette.textSecondary,
+                                        fontFamily = InterFont,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+                            Text(
+                                text = when {
+                                    langReady -> "${WhisperOnnxModelManager.formatSizeMb(langSize)} • Ready"
+                                    langSize > 0L -> "${WhisperOnnxModelManager.formatSizeMb(langSize)} • Partial"
+                                    else -> "Not imported"
+                                },
+                                color = if (langReady) palette.successGreen else palette.textMuted,
+                                fontFamily = JetBrainsMonoFont,
+                                fontSize = 10.sp
+                            )
+                        }
+
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            ModelPartChip(
+                                label = stringResource(R.string.caption_slot_encoder),
+                                isReady = encSlot != null,
+                                enabled = !isProcessing && !isImporting,
+                                testTag = "caption_slot_${lang.code}_enc",
+                                contentDesc = "Import ${lang.displayName} Encoder",
+                                onClick = { onImportSingleSlotClick(lang, WhisperOnnxPart.ENCODER) }
+                            )
+                            ModelPartChip(
+                                label = stringResource(R.string.caption_slot_decoder),
+                                isReady = decSlot != null,
+                                enabled = !isProcessing && !isImporting,
+                                testTag = "caption_slot_${lang.code}_dec",
+                                contentDesc = "Import ${lang.displayName} Decoder",
+                                onClick = { onImportSingleSlotClick(lang, WhisperOnnxPart.DECODER) }
+                            )
+                        }
+                    }
                 }
             }
-            is CaptionModelState.Importing -> {
-                LinearProgressIndicator(
-                    progress = { (modelState.progress / 100f).coerceIn(0f, 1f) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(6.dp)
-                        .clip(RoundedCornerShape(3.dp)),
-                    color = palette.accentBlue,
-                    trackColor = palette.cardRecessed,
-                    strokeCap = StrokeCap.Round
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = modelState.stage,
-                        color = palette.textSecondary,
-                        fontFamily = InterFont,
-                        fontSize = 12.sp,
-                        modifier = Modifier.weight(1f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+
+            if (importState is WhisperImportState.Importing) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    LinearProgressIndicator(
+                        progress = { (importState.progress / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp)),
+                        color = palette.accentBlue,
+                        trackColor = palette.cardRecessed,
+                        strokeCap = StrokeCap.Round
                     )
-                    Text(
-                        text = "${modelState.progress}%",
-                        color = palette.textPrimary,
-                        fontFamily = JetBrainsMonoFont,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-                TextButton(
-                    onClick = onCancelImport,
-                    modifier = Modifier
-                        .align(Alignment.End)
-                        .testTag("caption_cancel_import_button")
-                ) {
-                    Text(
-                        text = stringResource(R.string.caption_cancel),
-                        color = palette.dangerRed,
-                        fontFamily = InterFont,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-            is CaptionModelState.Ready -> {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(palette.cardRecessed)
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Text(
-                            text = modelState.fileName,
-                            color = palette.textPrimary,
-                            fontFamily = JetBrainsMonoFont,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 13.sp,
+                            text = importState.stage,
+                            color = palette.textSecondary,
+                            fontFamily = InterFont,
+                            fontSize = 12.sp,
+                            modifier = Modifier.weight(1f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${WhisperModelManager.formatSizeMb(modelState.sizeBytes)} • Saved offline",
-                            color = palette.textSecondary,
-                            fontFamily = InterFont,
-                            fontSize = 11.sp
+                            text = "${importState.progress}%",
+                            color = palette.textPrimary,
+                            fontFamily = JetBrainsMonoFont,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
                         )
                     }
-                    OutlinedButton(
-                        onClick = onImportClick,
-                        enabled = !isProcessing,
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    TextButton(
+                        onClick = onCancelImport,
                         modifier = Modifier
-                            .height(48.dp)
-                            .testTag("caption_replace_model_button")
+                            .align(Alignment.End)
+                            .testTag("caption_cancel_import_button")
                     ) {
                         Text(
-                            text = stringResource(R.string.caption_replace_model),
+                            text = stringResource(R.string.caption_cancel),
+                            color = palette.dangerRed,
                             fontFamily = InterFont,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 12.sp,
-                            color = if (isProcessing) palette.textMuted else palette.textPrimary
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
                 }
-            }
-            is CaptionModelState.Error -> {
-                CaptionErrorBanner(
-                    title = modelState.message,
-                    message = modelState.details
-                )
-                Button(
-                    onClick = onImportClick,
-                    enabled = !isProcessing,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = palette.accentBlue,
-                        contentColor = palette.onPrimaryAction
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("caption_retry_import_button")
-                ) {
-                    Text(
-                        text = stringResource(R.string.caption_import_model),
-                        fontFamily = InterFont,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.sp
+            } else {
+                if (importState is WhisperImportState.Error) {
+                    CaptionErrorBanner(
+                        title = importState.message,
+                        message = importState.details
                     )
+                    TextButton(
+                        onClick = onDismissImportError,
+                        modifier = Modifier.align(Alignment.End)
+                    ) {
+                        Text(
+                            text = "Dismiss",
+                            color = palette.textSecondary,
+                            fontFamily = InterFont,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+
+                if (readyCount == 0) {
+                    Button(
+                        onClick = onImportZipClick,
+                        enabled = !isProcessing,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = palette.accentBlue,
+                            contentColor = palette.onPrimaryAction
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("caption_import_model_button")
+                    ) {
+                        Icon(
+                            imageVector = AppIcons.Home.folderOpen,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.caption_import_model),
+                            fontFamily = InterFont,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp
+                        )
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = onImportZipClick,
+                        enabled = !isProcessing,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("caption_replace_model_button")
+                    ) {
+                        Icon(
+                            imageVector = AppIcons.Home.folderOpen,
+                            contentDescription = null,
+                            tint = if (isProcessing) palette.textMuted else palette.accentBlue,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (readyCount == 3) {
+                                "${stringResource(R.string.caption_replace_model)} • ${WhisperOnnxModelManager.formatSizeMb(manifest.totalSizeBytesAll)}"
+                            } else {
+                                stringResource(R.string.caption_import_model)
+                            },
+                            fontFamily = InterFont,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 13.sp,
+                            color = if (isProcessing) palette.textMuted else palette.textPrimary
+                        )
+                    }
                 }
             }
         }
@@ -752,48 +875,51 @@ private fun WhisperModelCard(
 }
 
 @Composable
-private fun CaptionModelSelectorChip(
+private fun ModelPartChip(
     label: String,
-    subLabel: String,
-    selected: Boolean,
+    isReady: Boolean,
     enabled: Boolean,
-    onClick: () -> Unit,
     testTag: String,
-    modifier: Modifier = Modifier
+    contentDesc: String,
+    onClick: () -> Unit
 ) {
     val palette = LocalS5Palette.current
-    Button(
-        onClick = onClick,
-        enabled = enabled,
-        shape = RoundedCornerShape(9.dp),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = if (selected) palette.accentBlue else palette.cardSurface,
-            contentColor = if (selected) palette.onPrimaryAction else palette.textPrimary,
-            disabledContainerColor = if (selected) palette.accentBlue.copy(alpha = 0.65f) else palette.cardSurface,
-            disabledContentColor = if (selected) palette.onPrimaryAction else palette.textMuted
-        ),
-        elevation = null,
-        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-        modifier = modifier
-            .height(48.dp)
+    Box(
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .clickable(enabled = enabled, onClick = onClick)
+            .semantics { contentDescription = contentDesc }
             .testTag(testTag)
+            .padding(horizontal = 3.dp),
+        contentAlignment = Alignment.Center
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(if (isReady) palette.successGreenSurface else palette.cardSurface)
+                .border(
+                    1.dp,
+                    if (isReady) palette.successGreen.copy(alpha = 0.5f) else palette.borderSubtle,
+                    RoundedCornerShape(8.dp)
+                )
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            if (isReady) {
+                Icon(
+                    imageVector = AppIcons.Common.check,
+                    contentDescription = null,
+                    tint = palette.successGreen,
+                    modifier = Modifier.size(12.dp)
+                )
+            }
             Text(
                 text = label,
-                fontFamily = InterFont,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = subLabel,
+                color = if (isReady) palette.successGreen else palette.textSecondary,
                 fontFamily = JetBrainsMonoFont,
-                fontSize = 9.sp,
-                color = if (selected) palette.onPrimaryAction.copy(alpha = 0.85f) else palette.textSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 11.sp
             )
         }
     }
@@ -977,11 +1103,7 @@ private fun SelectedLayerCaptionCard(
 
         if (target is CaptionLayerTarget.Ready) {
             Text(
-                text = if (state.selectedModel == CaptionModelChoice.AURORA_ASR_1M) {
-                    stringResource(R.string.caption_aurora_policy)
-                } else {
-                    stringResource(R.string.caption_auto_policy)
-                },
+                text = stringResource(R.string.caption_auto_policy),
                 color = palette.textSecondary,
                 fontFamily = InterFont,
                 fontSize = 12.sp,
@@ -1139,11 +1261,10 @@ private fun CaptionResultsHeaderCard(
                     .padding(horizontal = 10.dp, vertical = 5.dp)
             ) {
                 Text(
-                    text = when {
-                        result.isSample -> stringResource(R.string.caption_preview_sample_badge)
-                        result.detectedLanguageName.contains("AuroraASR", ignoreCase = true) ->
-                            result.detectedLanguageName
-                        else -> "${result.detectedLanguageName} (${probPct}%) • $modeLabel"
+                    text = if (result.isSample) {
+                        stringResource(R.string.caption_preview_sample_badge)
+                    } else {
+                        "${result.detectedLanguageName} (${probPct}%) • $modeLabel"
                     },
                     color = if (result.isSample) palette.textSecondary else palette.accentBlue,
                     fontFamily = InterFont,
