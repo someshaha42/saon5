@@ -12,17 +12,15 @@ import com.example.core.model.EditorProject
 import com.example.core.model.LayerType
 import com.example.core.storage.SourceMediaResolver
 import java.nio.ByteOrder
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
  * Memory-safe, streaming real-time audio mixer that feeds isolated edited-project
- * audio (never device/other-app playback) directly into FrameScope's [NativeAudioEncoder].
- *
- * Uses small fixed-size chunk buffers (1024 frames ≈ 21.3 ms at 48 kHz) so even long
- * exports (e.g., 10+ minutes) use only a few KB of heap instead of allocating the full
- * timeline PCM array in memory.
+ * audio directly into FrameScope's [NativeAudioEncoder] synchronized to the exact
+ * same wall-clock start barrier and pause offset as video frames.
  */
 class ProjectAudioPcmMixer(
     private val context: Context,
@@ -31,9 +29,10 @@ class ProjectAudioPcmMixer(
     private val encoder: NativeAudioEncoder,
     private val sampleRate: Int = EncodingSpec.AUDIO_SAMPLE_RATE,
     private val channelCount: Int = 2,
+    private val startBarrier: CountDownLatch,
+    private val baseWallPtsUsProvider: () -> Long,
     private val isPausedProvider: () -> Boolean,
     private val pauseOffsetUsProvider: () -> Long,
-    private val baseWallPtsUs: Long,
     private val onError: (Throwable) -> Unit
 ) {
     private class ActiveLayerReader(
@@ -57,11 +56,14 @@ class ProjectAudioPcmMixer(
         private var initialized = false
         private var failed = false
 
-        // Tiny ring-style decoded queue of interleaved stereo float frames at source rate
         private var pendingSrc = FloatArray(0)
         private var pendingSrcRead = 0
         private var pendingSrcWrite = 0
         private var srcFramePos = 0.0
+
+        fun warmUp() {
+            ensureOpen()
+        }
 
         private fun ensureOpen(): Boolean {
             if (initialized) return !failed
@@ -132,7 +134,7 @@ class ProjectAudioPcmMixer(
             if (outputDone) return
             val info = MediaCodec.BufferInfo()
             var loops = 0
-            while (loops < 6 && !outputDone) {
+            while (loops < 8 && !outputDone) {
                 loops++
                 if (!inputDone) {
                     val inIdx = dec.dequeueInputBuffer(0L)
@@ -198,7 +200,7 @@ class ProjectAudioPcmMixer(
             val stepPerDstFrame = (srcSampleRate.toDouble() * speed.toDouble()) / dstSampleRate.toDouble()
             val neededFrames = (chunkFrames * stepPerDstFrame).toInt() + 16
             var attempts = 0
-            while (availableSrcFrames() < neededFrames && !outputDone && attempts < 16) {
+            while (availableSrcFrames() < neededFrames && !outputDone && attempts < 20) {
                 pumpDecoder()
                 attempts++
             }
@@ -207,15 +209,19 @@ class ProjectAudioPcmMixer(
                 val tUs = chunkStartUs + (i.toLong() * 1_000_000L) / dstSampleRate
                 if (tUs < clipStartUs || tUs >= clipEndUs) continue
 
-                val idx0 = srcFramePos.toInt()
                 val avail = availableSrcFrames()
+                val idx0 = srcFramePos.toInt()
                 if (idx0 >= avail) {
                     if (outputDone) break
                     continue
                 }
+                val frac = (srcFramePos - idx0).toFloat()
+                val idx1 = min(idx0 + 1, avail - 1)
                 val base0 = pendingSrcRead + idx0 * 2
-                val l0 = pendingSrc[base0]
-                val r0 = pendingSrc[base0 + 1]
+                val base1 = pendingSrcRead + idx1 * 2
+                // Linear interpolation eliminates resampling jitter & crackle
+                val l = pendingSrc[base0] + (pendingSrc[base1] - pendingSrc[base0]) * frac
+                val r = pendingSrc[base0 + 1] + (pendingSrc[base1 + 1] - pendingSrc[base0 + 1]) * frac
 
                 val localSec = ((tUs - clipStartUs) / 1_000_000f).coerceAtLeast(0f)
                 val fadeInGain = if (fadeInSec > 0.01f) (localSec / fadeInSec).coerceIn(0f, 1f) else 1f
@@ -225,12 +231,11 @@ class ProjectAudioPcmMixer(
                 val gain = volume * fadeInGain * fadeOutGain
 
                 val outBase = i * 2
-                mixBuffer[outBase] += l0 * gain
-                mixBuffer[outBase + 1] += r0 * gain
+                mixBuffer[outBase] += l * gain
+                mixBuffer[outBase + 1] += r * gain
                 srcFramePos += stepPerDstFrame
             }
 
-            // Consume whole frames that have already passed
             val consume = min(srcFramePos.toInt(), availableSrcFrames())
             if (consume > 0) {
                 pendingSrcRead += consume * 2
@@ -295,10 +300,21 @@ class ProjectAudioPcmMixer(
                     volume = layer.audio.volume.coerceIn(0f, 2f),
                     fadeInSec = layer.audio.fadeInSec.coerceAtLeast(0f),
                     fadeOutSec = layer.audio.fadeOutSec.coerceAtLeast(0f),
-                    speed = layer.speedMultiplier.coerceIn(0.25f, 4f)
+                    speed = layer.speedMultiplier.coerceIn(0.1f, 10f)
                 )
             }
 
+        // Pre-open audio decoders BEFORE awaiting the shared A/V start barrier
+        readers.forEach { if (it.clipStartUs < 500_000L) it.warmUp() }
+
+        try {
+            startBarrier.await()
+        } catch (_: InterruptedException) {
+            readers.forEach { it.close() }
+            return
+        }
+
+        val baseWallPtsUs = baseWallPtsUsProvider()
         val totalFrames = ((durationUs.toDouble() / 1_000_000.0) * sampleRate.toDouble())
             .toLong()
             .coerceAtLeast(CHUNK_FRAMES.toLong())
@@ -311,20 +327,20 @@ class ProjectAudioPcmMixer(
             while (running.get() && emittedFrames < totalFrames) {
                 if (isPausedProvider()) {
                     try {
-                        Thread.sleep(25L)
+                        Thread.sleep(20L)
                     } catch (_: InterruptedException) {
                         if (!running.get()) break
                     }
                     continue
                 }
 
-                // Real-time 1:1 wall-clock pacing synchronized with video & NativeMuxer
+                // Real-time 1:1 wall-clock pacing anchored identically to video frame clock
                 val targetActiveUs = (emittedFrames * 1_000_000L) / sampleRate
                 val elapsedActiveUs = ((System.nanoTime() / 1_000L) - baseWallPtsUs - pauseOffsetUsProvider())
                     .coerceAtLeast(0L)
                 val aheadUs = targetActiveUs - elapsedActiveUs
                 if (aheadUs > 4_000L) {
-                    val sleepMs = (aheadUs / 1_000L).coerceAtMost(25L)
+                    val sleepMs = (aheadUs / 1_000L).coerceAtMost(20L)
                     SystemClock.sleep(sleepMs)
                     continue
                 }

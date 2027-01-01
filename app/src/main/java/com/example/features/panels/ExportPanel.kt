@@ -5,27 +5,25 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.hardware.display.DisplayManager
 import android.media.projection.MediaProjectionManager
 import android.os.Build
+import android.view.Display
+import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -42,16 +40,26 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -63,45 +71,87 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import com.example.R
-import com.example.core.export.CodecCapabilityProbe
-import com.example.core.export.CodecProbeStatus
 import com.example.core.export.ExportConfig
-import com.example.core.export.ExportFrameRate
 import com.example.core.export.ExportMediaUtils
-import com.example.core.export.ExportResolution
 import com.example.core.export.ExportSpec
 import com.example.core.export.ExportState
+import com.example.core.export.recording.EncodingSpec
+import com.example.core.export.recording.EncodingTab
+import com.example.core.export.recording.resolveProjectExportDimensions
 import com.example.ui.icons.AppIcons
 import com.example.ui.theme.InterFont
 import com.example.ui.theme.JetBrainsMonoFont
 import com.example.ui.theme.LocalS5Palette
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
+private enum class EditableFrameScopeParam(
+    val label: String,
+    val unitSuffix: String,
+    val minValue: Int,
+    val testTag: String
+) {
+    I_FRAME("I-Frame Interval", "seconds", 1, "i_frame_interval"),
+    KEYFRAME("Keyframe Interval", "seconds", 1, "keyframe_interval"),
+    IDR("IDR Interval", "seconds", 1, "idr_interval"),
+    B_FRAMES("B-Frames", "", 0, "b_frames")
+}
+
+private data class ExportDisplayMetrics(
+    val widthPx: Int,
+    val heightPx: Int,
+    val maxRefreshRateHz: Int
+)
+
+private fun readExportDisplayMetrics(context: Context): ExportDisplayMetrics {
+    val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+    val bounds = wm?.maximumWindowMetrics?.bounds
+    val dm = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+    val defaultDisplay = dm?.getDisplay(Display.DEFAULT_DISPLAY)
+    val maxFps = defaultDisplay?.supportedModes
+        ?.maxOfOrNull { it.refreshRate }
+        ?.roundToInt()
+        ?.coerceAtLeast(1)
+        ?: defaultDisplay?.refreshRate?.roundToInt()?.coerceAtLeast(1)
+        ?: 60
+    return ExportDisplayMetrics(
+        widthPx = (bounds?.width() ?: 1080).coerceAtLeast(16),
+        heightPx = (bounds?.height() ?: 1920).coerceAtLeast(16),
+        maxRefreshRateHz = maxFps
+    )
+}
+
 /**
- * Full-screen MP4 export modal powered by the integrated FrameScope (Engines5)
- * background `mediaProjection` Foreground Service (`EncodingForegroundService`).
+ * Full-screen Export panel mirroring FrameScope's (Engines5) exact pre-recording options:
+ * - Hero timer + Start/Stop pill button (+ Pause/Resume while active)
+ * - Encoder & Audio fixed active cards: H.265 & Internal Audio
+ * - Editable GOP/frame params: I-Frame, Keyframe, IDR, B-Frames
+ * - Auto hardware params: Display-Driven FPS, Hardware Max Bitrate (CBR), Project Canvas Aspect Ratio
+ *
+ * Intentionally omits old 720p/1080p/4K, 30/60 FPS, bitrate slider, and Portrait/Landscape controls.
  */
 @Composable
 fun ExportPanel(
     config: ExportConfig,
     aspectRatio: Float,
+    aspectRatioLabel: String,
     projectDurationUs: Long,
     exportState: ExportState,
     onUpdateConfig: (ExportConfig) -> Unit,
@@ -115,12 +165,20 @@ fun ExportPanel(
     val palette = LocalS5Palette.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var probeStatus by remember { mutableStateOf<CodecProbeStatus?>(null) }
     var safSaveStatus by remember { mutableStateOf<String?>(null) }
-    val permissionDeniedMessage = stringResource(R.string.export_permission_denied)
+    var editingParam by remember { mutableStateOf<EditableFrameScopeParam?>(null) }
 
-    LaunchedEffect(Unit) {
-        probeStatus = withContext(Dispatchers.Default) { CodecCapabilityProbe.probe() }
+    val permissionDeniedMessage = stringResource(R.string.export_permission_denied)
+    val displayMetrics = remember(context) { readExportDisplayMetrics(context) }
+    val projectExportDims = remember(displayMetrics, aspectRatio) {
+        resolveProjectExportDimensions(
+            displayWidthPx = displayMetrics.widthPx,
+            displayHeightPx = displayMetrics.heightPx,
+            aspectRatio = aspectRatio
+        )
+    }
+    val maxHardwareBitrateMbps = remember {
+        EncodingSpec.queryMaxHardwareBitrateBps(EncodingTab.H265.mimeType) / 1_000_000f
     }
 
     val mediaProjectionLauncher = rememberLauncherForActivityResult(
@@ -146,7 +204,6 @@ fun ExportPanel(
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) {
-        // Proceed with MediaProjection consent regardless of notification grant.
         launchMediaProjectionConsent()
     }
 
@@ -253,29 +310,45 @@ fun ExportPanel(
             AnimatedContent(
                 targetState = exportState,
                 transitionSpec = {
-                    (fadeIn(tween(220)) + slideInHorizontally(tween(240)) { it / 14 }) togetherWith
-                        (fadeOut(tween(170)) + slideOutHorizontally(tween(200)) { -it / 14 })
+                    fadeIn(tween(200)) togetherWith fadeOut(tween(160))
                 },
-                contentKey = { it::class },
+                contentKey = { state ->
+                    when (state) {
+                        ExportState.Idle, is ExportState.Running -> "frame_scope_main"
+                        is ExportState.Success -> "success"
+                        is ExportState.Error -> "error"
+                    }
+                },
                 label = "export_state_transition",
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
             ) { state ->
                 when (state) {
-                    ExportState.Idle -> ExportSetupContent(
-                        config = config,
-                        aspectRatio = aspectRatio,
-                        projectDurationUs = projectDurationUs,
-                        probeStatus = probeStatus,
-                        onUpdateConfig = onUpdateConfig,
-                        onStartExport = ::requestStartExport
-                    )
-                    is ExportState.Running -> ExportRunningContent(
-                        state = state,
-                        onTogglePause = onTogglePauseExport,
-                        onCancel = onCancelExport
-                    )
+                    ExportState.Idle, is ExportState.Running -> {
+                        val runningState = state as? ExportState.Running
+                        val controlsEnabled = runningState == null
+                        FrameScopeExportPanelContent(
+                            config = config,
+                            runningState = runningState,
+                            projectDurationUs = projectDurationUs,
+                            aspectRatioLabel = aspectRatioLabel,
+                            outputWidth = projectExportDims.width,
+                            outputHeight = projectExportDims.height,
+                            maxDisplayFps = displayMetrics.maxRefreshRateHz,
+                            maxHardwareBitrateMbps = maxHardwareBitrateMbps,
+                            controlsEnabled = controlsEnabled,
+                            onActionClick = {
+                                if (runningState != null) {
+                                    onCancelExport()
+                                } else {
+                                    requestStartExport()
+                                }
+                            },
+                            onTogglePause = onTogglePauseExport,
+                            onEditParam = { editingParam = it }
+                        )
+                    }
                     is ExportState.Success -> ExportSuccessContent(
                         state = state,
                         safSaveStatus = safSaveStatus,
@@ -300,456 +373,533 @@ fun ExportPanel(
             }
         }
     }
+
+    editingParam?.let { param ->
+        val currentValue = when (param) {
+            EditableFrameScopeParam.I_FRAME -> config.iFrameIntervalSeconds
+            EditableFrameScopeParam.KEYFRAME -> config.keyframeIntervalSeconds
+            EditableFrameScopeParam.IDR -> config.idrIntervalSeconds
+            EditableFrameScopeParam.B_FRAMES -> config.bFrames
+        }
+        FrameScopeParamEditDialog(
+            param = param,
+            initialValue = currentValue,
+            onValueChange = { updated ->
+                val next = when (param) {
+                    EditableFrameScopeParam.I_FRAME -> config.copy(iFrameIntervalSeconds = updated)
+                    EditableFrameScopeParam.KEYFRAME -> config.copy(keyframeIntervalSeconds = updated)
+                    EditableFrameScopeParam.IDR -> config.copy(idrIntervalSeconds = updated)
+                    EditableFrameScopeParam.B_FRAMES -> config.copy(bFrames = updated)
+                }
+                onUpdateConfig(next)
+            },
+            onDismiss = { editingParam = null }
+        )
+    }
 }
 
 @Composable
-private fun ExportSetupContent(
+private fun FrameScopeExportPanelContent(
     config: ExportConfig,
-    aspectRatio: Float,
+    runningState: ExportState.Running?,
     projectDurationUs: Long,
-    probeStatus: CodecProbeStatus?,
-    onUpdateConfig: (ExportConfig) -> Unit,
-    onStartExport: () -> Unit
-) {
-    val palette = LocalS5Palette.current
-    val (outW, outH) = config.resolution.resolveDimensions(aspectRatio)
-    val estimatedBytes = config.estimateFileSizeBytes(projectDurationUs)
-
-    Column(modifier = Modifier.fillMaxSize()) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp, vertical = 14.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Column(
-                modifier = Modifier
-                    .widthIn(max = 560.dp)
-                    .fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                // Output Controls: Resolution, FPS, Bitrate
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(palette.cardSurface)
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    Text(
-                        text = stringResource(R.string.export_output_settings),
-                        color = palette.textPrimary,
-                        fontFamily = InterFont,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.sp
-                    )
-
-                    // Resolution (720p / 1080p)
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = stringResource(R.string.export_resolution_label),
-                                color = palette.textSecondary,
-                                fontFamily = InterFont,
-                                fontSize = 12.5.sp
-                            )
-                            Text(
-                                text = "$outW × $outH",
-                                color = palette.accentBlue,
-                                fontFamily = JetBrainsMonoFont,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            ExportResolution.entries.forEach { res ->
-                                SelectableChip(
-                                    label = res.shortLabel,
-                                    selected = config.resolution == res,
-                                    onClick = { onUpdateConfig(config.copy(resolution = res)) },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("export_res_${res.shortLabel}")
-                                )
-                            }
-                        }
-                    }
-
-                    // Frame Rate (30 / 60 FPS)
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = stringResource(R.string.export_fps_label),
-                                color = palette.textSecondary,
-                                fontFamily = InterFont,
-                                fontSize = 12.5.sp
-                            )
-                            Text(
-                                text = config.frameRate.frameIntervalMs,
-                                color = palette.textMuted,
-                                fontFamily = JetBrainsMonoFont,
-                                fontSize = 11.5.sp
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            ExportFrameRate.entries.forEach { rate ->
-                                SelectableChip(
-                                    label = rate.label,
-                                    selected = config.frameRate == rate,
-                                    onClick = { onUpdateConfig(config.copy(frameRate = rate)) },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("export_fps_${rate.fps}")
-                                )
-                            }
-                        }
-                    }
-
-                    // Bitrate (7.5 Mbps to 25 Mbps)
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = stringResource(R.string.export_bitrate_label),
-                                color = palette.textSecondary,
-                                fontFamily = InterFont,
-                                fontSize = 12.5.sp
-                            )
-                            Text(
-                                text = config.videoBitrateLabel,
-                                color = palette.accentBlue,
-                                fontFamily = JetBrainsMonoFont,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.5.sp
-                            )
-                        }
-                        Slider(
-                            value = config.clampedBitrateMbps,
-                            onValueChange = { raw ->
-                                val snapped = (raw * 2f).roundToInt() / 2f
-                                onUpdateConfig(
-                                    config.copy(
-                                        videoBitrateMbps = snapped.coerceIn(
-                                            ExportConfig.MIN_VIDEO_BITRATE_MBPS,
-                                            ExportConfig.MAX_VIDEO_BITRATE_MBPS
-                                        )
-                                    )
-                                )
-                            },
-                            valueRange = ExportConfig.MIN_VIDEO_BITRATE_MBPS..ExportConfig.MAX_VIDEO_BITRATE_MBPS,
-                            colors = SliderDefaults.colors(
-                                thumbColor = palette.accentBlueBright,
-                                activeTrackColor = palette.accentBlue,
-                                inactiveTrackColor = palette.cardRecessed
-                            ),
-                            modifier = Modifier.testTag("export_bitrate_slider")
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "7.5 Mbps",
-                                color = palette.textMuted,
-                                fontFamily = JetBrainsMonoFont,
-                                fontSize = 10.5.sp
-                            )
-                            Text(
-                                text = "Est. ${ExportMediaUtils.formatFileSize(estimatedBytes)}",
-                                color = palette.textSecondary,
-                                fontFamily = JetBrainsMonoFont,
-                                fontSize = 10.5.sp
-                            )
-                            Text(
-                                text = "25 Mbps",
-                                color = palette.textMuted,
-                                fontFamily = JetBrainsMonoFont,
-                                fontSize = 10.5.sp
-                            )
-                        }
-                    }
-                }
-
-                // FrameScope Background Capture Engine Card
-                val realtimeDurationSec = ((projectDurationUs.coerceAtLeast(1_000_000L) + 500_000L) / 1_000_000L)
-                SpecCard(title = stringResource(R.string.export_service_card_title), badge = "Background") {
-                    SpecRow("Service", "EncodingForegroundService", highlight = true)
-                    SpecRow("Mode", "MediaProjection + Isolated Offscreen")
-                    SpecRow(
-                        stringResource(R.string.export_realtime_duration_label),
-                        ExportMediaUtils.formatElapsedTime(realtimeDurationSec)
-                    )
-                    Text(
-                        text = stringResource(R.string.export_background_notice),
-                        color = palette.textSecondary,
-                        fontFamily = InterFont,
-                        fontSize = 11.5.sp,
-                        lineHeight = 16.sp
-                    )
-                }
-
-                // Media Muxer Container
-                SpecCard(title = stringResource(R.string.export_muxer_title), badge = "MP4") {
-                    SpecRow("Container", "MP4 + HEVC + AAC")
-                    SpecRow("Muxer", "NativeMuxer (Keyframe-Aligned)")
-                }
-
-                // Video Encoder Spec
-                SpecCard(
-                    title = stringResource(R.string.export_video_encoder_title),
-                    badge = if (probeStatus?.isVideoHardware == true) "Hardware" else "HEVC"
-                ) {
-                    SpecRow("Preferred", ExportSpec.PREFERRED_VIDEO_ENCODER)
-                    SpecRow("Codec", ExportSpec.VIDEO_CODEC_LABEL)
-                    SpecRow("Profile", ExportSpec.VIDEO_PROFILE_LABEL)
-                    SpecRow("Level", ExportSpec.VIDEO_LEVEL_LABEL)
-                    SpecRow("Color Format", ExportSpec.VIDEO_COLOR_FORMAT_LABEL)
-                    SpecRow("Max Support", ExportSpec.VIDEO_MAX_RESOLUTION_LABEL)
-                    if (probeStatus != null) {
-                        SpecRow(
-                            "Device Codec",
-                            probeStatus.videoEncoderName,
-                            highlight = probeStatus.isPreferredVideoEncoder
-                        )
-                    }
-                }
-
-                // Audio Encoder Spec
-                SpecCard(
-                    title = stringResource(R.string.export_audio_encoder_title),
-                    badge = "Software"
-                ) {
-                    SpecRow("Name", ExportSpec.PREFERRED_AUDIO_ENCODER)
-                    SpecRow("Type", ExportSpec.AUDIO_MIME_TYPE)
-                    SpecRow("Codec", ExportSpec.AUDIO_CODEC_LABEL)
-                    SpecRow("Sample Rate", ExportSpec.AUDIO_SAMPLE_RATE_LABEL)
-                    SpecRow("Channels", ExportSpec.AUDIO_CHANNELS_LABEL)
-                    SpecRow("Bitrate", ExportSpec.AUDIO_BITRATE_LABEL)
-                    if (probeStatus != null) {
-                        SpecRow(
-                            "Device Codec",
-                            probeStatus.audioEncoderName,
-                            highlight = probeStatus.isPreferredAudioEncoder
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(6.dp))
-            }
-        }
-
-        // Fixed bottom Export button
-        Surface(color = palette.barSurface, shadowElevation = 8.dp, modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(1.dp)
-                        .background(palette.divider)
-                )
-                Column(
-                    modifier = Modifier
-                        .widthIn(max = 560.dp)
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp)
-                ) {
-                    Button(
-                        onClick = onStartExport,
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = palette.accentBlueBright,
-                            contentColor = palette.textPrimary
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(54.dp)
-                            .testTag("export_start_button")
-                    ) {
-                        Icon(
-                            imageVector = AppIcons.Media.upload,
-                            contentDescription = null,
-                            tint = palette.textPrimary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "Export MP4 · HEVC + AAC",
-                            fontFamily = InterFont,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp,
-                            color = palette.textPrimary
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ExportRunningContent(
-    state: ExportState.Running,
+    aspectRatioLabel: String,
+    outputWidth: Int,
+    outputHeight: Int,
+    maxDisplayFps: Int,
+    maxHardwareBitrateMbps: Float,
+    controlsEnabled: Boolean,
+    onActionClick: () -> Unit,
     onTogglePause: () -> Unit,
-    onCancel: () -> Unit
+    onEditParam: (EditableFrameScopeParam) -> Unit
 ) {
     val palette = LocalS5Palette.current
-    val animatedProgress by animateFloatAsState(
-        targetValue = state.progress.coerceIn(0f, 1f),
-        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
-        label = "export_progress_ring"
-    )
-    val percent = (animatedProgress * 100f).roundToInt().coerceIn(0, 100)
-    val elapsedLabel = ExportMediaUtils.formatElapsedTime(state.elapsedSeconds)
-    val totalLabel = if (state.totalDurationSeconds > 0L) {
-        ExportMediaUtils.formatElapsedTime(state.totalDurationSeconds)
-    } else {
-        "--:--"
-    }
+    val isRunning = runningState != null
+    val totalDurationSec = ((projectDurationUs.coerceAtLeast(1_000_000L) + 500_000L) / 1_000_000L)
+    val bitrateLabel = "${EncodingSpec.formatBitrateMbps(maxHardwareBitrateMbps)} Mbps"
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(24.dp)
-            .testTag("export_running_view"),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Box(
-            modifier = Modifier.size(168.dp),
-            contentAlignment = Alignment.Center
+        Column(
+            modifier = Modifier
+                .widthIn(max = 600.dp)
+                .fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            val trackColor = palette.cardRecessed
-            val arcColor = if (state.isPaused) palette.textSecondary else palette.accentBlueBright
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val strokeWidth = 12.dp.toPx()
-                val inset = strokeWidth / 2f
-                val diameter = size.minDimension - strokeWidth
-                drawArc(
-                    color = trackColor,
-                    startAngle = 0f,
-                    sweepAngle = 360f,
-                    useCenter = false,
-                    topLeft = Offset(inset, inset),
-                    size = Size(diameter, diameter),
-                    style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
-                )
-                drawArc(
-                    color = arcColor,
-                    startAngle = -90f,
-                    sweepAngle = 360f * animatedProgress,
-                    useCenter = false,
-                    topLeft = Offset(inset, inset),
-                    size = Size(diameter, diameter),
-                    style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
-                )
-            }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            // 1. FrameScope Hero Card (Timer + Start/Stop pill + Pause/Resume when active)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(palette.cardSurface)
+                    .border(
+                        width = if (isRunning) 1.5.dp else 1.dp,
+                        color = if (isRunning) palette.dangerRed else palette.borderSubtle,
+                        shape = RoundedCornerShape(20.dp)
+                    )
+                    .padding(horizontal = 16.dp, vertical = 16.dp)
+                    .testTag(if (isRunning) "export_running_view" else "export_hero_card"),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                val timerText = if (runningState != null) {
+                    val elapsed = ExportMediaUtils.formatElapsedTime(runningState.elapsedSeconds)
+                    val total = ExportMediaUtils.formatElapsedTime(
+                        runningState.totalDurationSeconds.takeIf { it > 0L } ?: totalDurationSec
+                    )
+                    "$elapsed / $total"
+                } else {
+                    ExportMediaUtils.formatElapsedTime(0L)
+                }
+
                 Text(
-                    text = "$percent%",
+                    text = timerText,
                     color = palette.textPrimary,
                     fontFamily = JetBrainsMonoFont,
                     fontWeight = FontWeight.Bold,
                     fontSize = 30.sp,
-                    modifier = Modifier.testTag("export_progress_percent")
-                )
-                Text(
-                    text = "$elapsedLabel / $totalLabel",
-                    color = palette.textSecondary,
-                    fontFamily = JetBrainsMonoFont,
-                    fontSize = 11.5.sp,
+                    letterSpacing = 1.sp,
                     modifier = Modifier.testTag("export_elapsed_time")
                 )
-            }
-        }
 
-        Spacer(Modifier.height(22.dp))
+                if (runningState != null) {
+                    val pct = (runningState.progress.coerceIn(0f, 1f) * 100f).roundToInt()
+                    LinearProgressIndicator(
+                        progress = { runningState.progress.coerceIn(0f, 1f) },
+                        color = if (runningState.isPaused) palette.textSecondary else palette.accentBlueBright,
+                        trackColor = palette.cardRecessed,
+                        strokeCap = StrokeCap.Round,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                    )
+                    Text(
+                        text = "${runningState.stage} • $pct%",
+                        color = palette.textSecondary,
+                        fontFamily = InterFont,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("export_progress_percent")
+                    )
+                } else {
+                    Text(
+                        text = "${stringResource(R.string.export_realtime_duration_label)}: ${ExportMediaUtils.formatElapsedTime(totalDurationSec)}",
+                        color = palette.textSecondary,
+                        fontFamily = InterFont,
+                        fontSize = 12.sp
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (runningState != null) {
+                        OutlinedButton(
+                            onClick = onTogglePause,
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(50.dp)
+                                .testTag("export_pause_resume_button")
+                        ) {
+                            Text(
+                                text = stringResource(if (runningState.isPaused) R.string.export_resume else R.string.export_pause),
+                                color = palette.accentBlue,
+                                fontFamily = InterFont,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp
+                            )
+                        }
+                    }
+
+                    Button(
+                        onClick = onActionClick,
+                        shape = RoundedCornerShape(50),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isRunning) palette.dangerRed else palette.successGreen,
+                            contentColor = Color.White
+                        ),
+                        contentPadding = PaddingValues(vertical = 12.dp, horizontal = 20.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(50.dp)
+                            .minimumInteractiveComponentSize()
+                            .testTag(if (isRunning) "export_cancel_button" else "export_start_button")
+                    ) {
+                        if (isRunning) {
+                            Icon(
+                                imageVector = Icons.Rounded.Stop,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.export_action_stop),
+                                fontFamily = InterFont,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 15.sp,
+                                color = Color.White
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFFDC2626))
+                                    .border(1.5.dp, Color.White, CircleShape)
+                            )
+                            Spacer(Modifier.width(9.dp))
+                            Text(
+                                text = stringResource(R.string.export_action_start),
+                                fontFamily = InterFont,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 15.sp,
+                                color = Color.White
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 2. FrameScope Encoder & Audio Section (Fixed active: H.265 + Internal Audio)
+            FrameScopeSectionCard(title = stringResource(R.string.export_section_encoder_audio)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    FixedActiveBadgeCard(
+                        title = EncodingTab.H265.shortName,
+                        icon = Icons.Rounded.Videocam,
+                        testTag = "encoder_card_h265",
+                        modifier = Modifier.weight(1f)
+                    )
+                    FixedActiveBadgeCard(
+                        title = stringResource(R.string.export_audio_internal),
+                        icon = Icons.Rounded.GraphicEq,
+                        testTag = "audio_internal_card",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            // 3. FrameScope Encoding Parameters Section (Editable GOP/B-Frames + Auto Hardware & Project Ratio)
+            FrameScopeSectionCard(title = stringResource(R.string.export_section_encoding_params)) {
+                EditableParamRow(
+                    label = EditableFrameScopeParam.I_FRAME.label,
+                    valueText = "${config.iFrameIntervalSeconds} s",
+                    enabled = controlsEnabled,
+                    testTag = "edit_i_frame_interval_button",
+                    onEditClick = { onEditParam(EditableFrameScopeParam.I_FRAME) }
+                )
+                HorizontalDivider(thickness = 0.5.dp, color = palette.divider.copy(alpha = 0.6f))
+                EditableParamRow(
+                    label = EditableFrameScopeParam.KEYFRAME.label,
+                    valueText = "${config.keyframeIntervalSeconds} s",
+                    enabled = controlsEnabled,
+                    testTag = "edit_keyframe_interval_button",
+                    onEditClick = { onEditParam(EditableFrameScopeParam.KEYFRAME) }
+                )
+                HorizontalDivider(thickness = 0.5.dp, color = palette.divider.copy(alpha = 0.6f))
+                EditableParamRow(
+                    label = EditableFrameScopeParam.IDR.label,
+                    valueText = "${config.idrIntervalSeconds} s",
+                    enabled = controlsEnabled,
+                    testTag = "edit_idr_interval_button",
+                    onEditClick = { onEditParam(EditableFrameScopeParam.IDR) }
+                )
+                HorizontalDivider(thickness = 0.5.dp, color = palette.divider.copy(alpha = 0.6f))
+                EditableParamRow(
+                    label = EditableFrameScopeParam.B_FRAMES.label,
+                    valueText = "${config.bFrames}",
+                    enabled = controlsEnabled,
+                    testTag = "edit_b_frames_button",
+                    onEditClick = { onEditParam(EditableFrameScopeParam.B_FRAMES) }
+                )
+                HorizontalDivider(thickness = 0.5.dp, color = palette.divider.copy(alpha = 0.6f))
+                StaticParamRow(
+                    label = "FPS",
+                    valueText = "Display-Driven • $maxDisplayFps FPS",
+                    highlight = true,
+                    testTag = "fps_display_driven_row"
+                )
+                HorizontalDivider(thickness = 0.5.dp, color = palette.divider.copy(alpha = 0.6f))
+                StaticParamRow(
+                    label = "Canvas Ratio",
+                    valueText = "$aspectRatioLabel • ${outputWidth}×${outputHeight}",
+                    highlight = true,
+                    testTag = "canvas_aspect_ratio_row"
+                )
+                HorizontalDivider(thickness = 0.5.dp, color = palette.divider.copy(alpha = 0.6f))
+                StaticParamRow(
+                    label = "Bitrate",
+                    valueText = "Max • $bitrateLabel",
+                    highlight = true,
+                    testTag = "bitrate_hw_max_row"
+                )
+                HorizontalDivider(thickness = 0.5.dp, color = palette.divider.copy(alpha = 0.6f))
+                StaticParamRow(
+                    label = "Bitrate Mode",
+                    valueText = "CBR • Hardware Max",
+                    highlight = true,
+                    testTag = "bitrate_mode_row"
+                )
+            }
+
+            // 4. FrameScope Fixed Output Specifications + Isolation Notice
+            FrameScopeSectionCard(title = stringResource(R.string.export_section_specs)) {
+                StaticParamRow("Container", "MediaMuxer — MPEG_4 (.mp4)")
+                StaticParamRow("Color Depth", "8-bit YUV420")
+                StaticParamRow("Color Standard", "BT.709 (SDR)")
+                StaticParamRow("Color Range", "Limited 16–235")
+                StaticParamRow("Chroma", "YUV 4:2:0")
+                StaticParamRow("Audio Format", "AAC-LC, 48 kHz, Stereo")
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = stringResource(R.string.export_background_notice),
+                    color = palette.textSecondary,
+                    fontFamily = InterFont,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+        }
+    }
+}
+
+@Composable
+private fun FrameScopeSectionCard(
+    title: String,
+    content: @Composable () -> Unit
+) {
+    val palette = LocalS5Palette.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(palette.cardSurface)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
         Text(
-            text = state.stage,
+            text = title,
             color = palette.textPrimary,
             fontFamily = InterFont,
             fontWeight = FontWeight.SemiBold,
-            fontSize = 15.sp,
-            textAlign = TextAlign.Center
+            fontSize = 13.5.sp
         )
-        Spacer(Modifier.height(8.dp))
+        content()
+    }
+}
+
+@Composable
+private fun FixedActiveBadgeCard(
+    title: String,
+    icon: ImageVector,
+    testTag: String,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalS5Palette.current
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(palette.cardElevated)
+            .border(1.dp, palette.accentBlue.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .testTag(testTag),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = title,
+                tint = palette.accentBlue,
+                modifier = Modifier.size(20.dp)
+            )
+            Text(
+                text = "✓",
+                color = palette.accentBlue,
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp
+            )
+        }
         Text(
-            text = "${state.videoEncoderUsed} · ${state.audioEncoderUsed}",
-            color = palette.textMuted,
-            fontFamily = JetBrainsMonoFont,
-            fontSize = 11.sp,
-            textAlign = TextAlign.Center
+            text = title,
+            color = palette.textPrimary,
+            fontFamily = InterFont,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 13.5.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
-        Spacer(Modifier.height(12.dp))
+    }
+}
+
+@Composable
+private fun EditableParamRow(
+    label: String,
+    valueText: String,
+    enabled: Boolean,
+    testTag: String,
+    onEditClick: () -> Unit
+) {
+    val palette = LocalS5Palette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .minimumInteractiveComponentSize()
+            .clickable(enabled = enabled, onClick = onEditClick),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
         Text(
-            text = stringResource(R.string.export_background_notice),
+            text = label,
             color = palette.textSecondary,
             fontFamily = InterFont,
-            fontSize = 11.5.sp,
-            lineHeight = 16.sp,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.widthIn(max = 320.dp)
+            fontWeight = FontWeight.Medium,
+            fontSize = 13.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
         )
-
-        Spacer(Modifier.height(28.dp))
-        Row(
-            modifier = Modifier.widthIn(max = 340.dp).fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        Text(
+            text = valueText,
+            color = palette.textPrimary,
+            fontFamily = JetBrainsMonoFont,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 13.sp
+        )
+        IconButton(
+            onClick = onEditClick,
+            enabled = enabled,
+            modifier = Modifier.testTag(testTag)
         ) {
-            OutlinedButton(
-                onClick = onTogglePause,
-                shape = RoundedCornerShape(12.dp),
+            Icon(
+                imageVector = Icons.Rounded.Edit,
+                contentDescription = "Edit $label",
+                tint = if (enabled) palette.accentBlue else palette.textMuted,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun StaticParamRow(
+    label: String,
+    valueText: String,
+    highlight: Boolean = false,
+    testTag: String? = null
+) {
+    val palette = LocalS5Palette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp)
+            .let { if (testTag != null) it.testTag(testTag) else it },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = label,
+            color = palette.textSecondary,
+            fontFamily = InterFont,
+            fontWeight = FontWeight.Medium,
+            fontSize = 12.5.sp
+        )
+        Spacer(Modifier.width(12.dp))
+        Text(
+            text = valueText,
+            color = if (highlight) palette.accentBlue else palette.textPrimary,
+            fontFamily = JetBrainsMonoFont,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 12.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.End
+        )
+    }
+}
+
+@Composable
+private fun FrameScopeParamEditDialog(
+    param: EditableFrameScopeParam,
+    initialValue: Int,
+    onValueChange: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val palette = LocalS5Palette.current
+    var text by remember(param) { mutableStateOf(initialValue.toString()) }
+    val focusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(param) {
+        runCatching { focusRequester.requestFocus() }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.cardSurface,
+        shape = RoundedCornerShape(18.dp),
+        title = {
+            Text(
+                text = param.label,
+                color = palette.textPrimary,
+                fontFamily = InterFont,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 16.sp
+            )
+        },
+        text = {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { raw ->
+                    val digitsOnly = raw.filter { it.isDigit() }
+                    text = digitsOnly
+                    val parsed = digitsOnly.toIntOrNull()
+                    if (parsed != null && parsed >= param.minValue) {
+                        onValueChange(parsed)
+                    }
+                },
+                singleLine = true,
+                suffix = if (param.unitSuffix.isNotEmpty()) {
+                    { Text(param.unitSuffix, color = palette.textSecondary) }
+                } else null,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Number,
+                    imeAction = ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(onDone = { onDismiss() }),
                 modifier = Modifier
-                    .weight(1f)
-                    .height(48.dp)
-                    .testTag("export_pause_resume_button")
+                    .fillMaxWidth()
+                    .focusRequester(focusRequester)
+                    .testTag("edit_${param.testTag}_input")
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("edit_${param.testTag}_done")
             ) {
                 Text(
-                    text = stringResource(if (state.isPaused) R.string.export_resume else R.string.export_pause),
+                    text = stringResource(R.string.done_action),
                     color = palette.accentBlue,
-                    fontFamily = InterFont,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-            OutlinedButton(
-                onClick = onCancel,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(48.dp)
-                    .testTag("export_cancel_button")
-            ) {
-                Text(
-                    text = stringResource(R.string.export_cancel),
-                    color = palette.dangerRed,
-                    fontFamily = InterFont,
                     fontWeight = FontWeight.SemiBold
                 )
             }
         }
-    }
+    )
 }
 
 @Composable
@@ -933,120 +1083,5 @@ private fun ExportErrorContent(
                 Text(stringResource(R.string.export_retry), color = palette.textPrimary)
             }
         }
-    }
-}
-
-@Composable
-private fun SpecCard(
-    title: String,
-    badge: String,
-    content: @Composable () -> Unit
-) {
-    val palette = LocalS5Palette.current
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(palette.cardSurface)
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = title,
-                color = palette.textPrimary,
-                fontFamily = InterFont,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 13.5.sp
-            )
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(palette.accentBlue.copy(alpha = 0.16f))
-                    .padding(horizontal = 8.dp, vertical = 3.dp)
-            ) {
-                Text(
-                    text = badge,
-                    color = palette.accentBlue,
-                    fontFamily = JetBrainsMonoFont,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 10.sp
-                )
-            }
-        }
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(palette.divider.copy(alpha = 0.6f))
-        )
-        content()
-    }
-}
-
-@Composable
-private fun SpecRow(
-    label: String,
-    value: String,
-    highlight: Boolean = false
-) {
-    val palette = LocalS5Palette.current
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = label,
-            color = palette.textSecondary,
-            fontFamily = InterFont,
-            fontSize = 12.sp
-        )
-        Spacer(Modifier.width(12.dp))
-        Text(
-            text = value,
-            color = if (highlight) palette.successGreen else palette.textPrimary,
-            fontFamily = JetBrainsMonoFont,
-            fontWeight = FontWeight.Medium,
-            fontSize = 11.5.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.End
-        )
-    }
-}
-
-@Composable
-private fun SelectableChip(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val palette = LocalS5Palette.current
-    val bg = if (selected) palette.accentBlue else palette.cardElevated
-    val fg = if (selected) palette.onPrimaryAction else palette.textPrimary
-    val border = if (selected) palette.accentBlue else palette.borderSubtle
-    Box(
-        modifier = modifier
-            .minimumInteractiveComponentSize()
-            .height(48.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(bg)
-            .border(1.2.dp, border, RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = label,
-            color = fg,
-            fontFamily = InterFont,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            fontSize = 13.5.sp
-        )
     }
 }

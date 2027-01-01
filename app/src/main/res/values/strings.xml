@@ -174,4 +174,10 @@
     <string name="export_realtime_duration_label">Real-time Duration</string>
     <string name="export_service_card_title">Background Capture Engine</string>
     <string name="export_permission_denied">Screen capture permission is required to start background export.</string>
+    <string name="export_section_encoder_audio">Encoder &amp; Audio</string>
+    <string name="export_section_encoding_params">Encoding Parameters</string>
+    <string name="export_section_specs">Output Specifications</string>
+    <string name="export_audio_internal">Internal Audio</string>
+    <string name="export_action_start">Start Export</string>
+    <string name="export_action_stop">Stop Export</string>
 </resources>

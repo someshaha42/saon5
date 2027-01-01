@@ -50,7 +50,11 @@ enum class ExportFrameRate(val fps: Int) {
 data class ExportConfig(
     val resolution: ExportResolution = ExportResolution.RES_1080P,
     val frameRate: ExportFrameRate = ExportFrameRate.FPS_30,
-    val videoBitrateMbps: Float = DEFAULT_VIDEO_BITRATE_MBPS
+    val videoBitrateMbps: Float = DEFAULT_VIDEO_BITRATE_MBPS,
+    val iFrameIntervalSeconds: Int = com.example.core.export.recording.EncodingSpec.DEFAULT_I_FRAME_INTERVAL_SECONDS,
+    val keyframeIntervalSeconds: Int = com.example.core.export.recording.EncodingSpec.DEFAULT_KEYFRAME_INTERVAL_SECONDS,
+    val idrIntervalSeconds: Int = com.example.core.export.recording.EncodingSpec.DEFAULT_IDR_INTERVAL_SECONDS,
+    val bFrames: Int = com.example.core.export.recording.EncodingSpec.DEFAULT_B_FRAMES
 ) {
     val clampedBitrateMbps: Float
         get() = videoBitrateMbps.coerceIn(MIN_VIDEO_BITRATE_MBPS, MAX_VIDEO_BITRATE_MBPS)

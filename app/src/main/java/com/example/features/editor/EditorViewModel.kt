@@ -7,17 +7,24 @@ import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import android.content.Intent
+import android.hardware.display.DisplayManager
+import android.view.Display
+import android.view.WindowManager
 import androidx.core.content.ContextCompat
 import com.example.core.export.ExportConfig
 import com.example.core.export.ExportState
 import com.example.core.export.recording.EncodingForegroundService
+import com.example.core.export.recording.EncodingSpec
+import com.example.core.export.recording.EncodingTab
 import com.example.core.export.recording.PendingProjectExport
 import com.example.core.export.recording.RecordingSessionManager
 import com.example.core.export.recording.RecordingSessionState
+import com.example.core.export.recording.resolveProjectExportDimensions
 import com.example.core.model.AspectRatioPreset
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 import com.example.core.model.BezierControlPoint
 import com.example.core.model.BezierCurveData
 import com.example.core.model.BorderEffectData
@@ -3807,17 +3814,44 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(exportState = ExportState.Idle) }
     }
 
-    fun startMediaProjectionExport(resultCode: Int, resultData: Intent) {
+    fun startMediaProjectionExport(
+        resultCode: Int,
+        resultData: Intent,
+        previewCanvasWidthPx: Float = 0f,
+        previewCanvasHeightPx: Float = 0f,
+        previewDensity: Float = 1f
+    ) {
         if (RecordingSessionManager.getActiveSessionId() != null) return
         val project = _uiState.value.activeProject ?: return
         val config = _uiState.value.exportConfig
         stopPlayback()
 
-        val (outWidth, outHeight) = config.resolution.resolveDimensions(project.resolvedAspectRatio())
-        val fps = config.frameRate.fps
+        val app = getApplication<Application>()
+        val wm = app.getSystemService(WindowManager::class.java)
+        val bounds = wm?.maximumWindowMetrics?.bounds
+        val displayW = (bounds?.width() ?: 1080).coerceAtLeast(16)
+        val displayH = (bounds?.height() ?: 1920).coerceAtLeast(16)
+        val dm = app.getSystemService(DisplayManager::class.java)
+        val defaultDisplay = dm?.getDisplay(Display.DEFAULT_DISPLAY)
+        val displayFps = defaultDisplay?.supportedModes
+            ?.maxOfOrNull { it.refreshRate }
+            ?.roundToInt()
+            ?.coerceAtLeast(1)
+            ?: defaultDisplay?.refreshRate?.roundToInt()?.coerceAtLeast(1)
+            ?: 60
+
+        val dims = resolveProjectExportDimensions(
+            displayWidthPx = displayW,
+            displayHeightPx = displayH,
+            aspectRatio = project.resolvedAspectRatio()
+        )
+        val outWidth = dims.width
+        val outHeight = dims.height
+        val targetBitrateBps = EncodingSpec.queryMaxHardwareBitrateBps(EncodingTab.H265.mimeType)
+
         val durationUs = project.endingPointUs.coerceAtLeast(1_000_000L)
         val totalDurationSeconds = ((durationUs + 500_000L) / 1_000_000L).coerceAtLeast(1L)
-        val totalFrames = ((durationUs.toDouble() / 1_000_000.0) * fps.toDouble()).toInt().coerceAtLeast(1)
+        val totalFrames = ((durationUs.toDouble() / 1_000_000.0) * displayFps.toDouble()).toInt().coerceAtLeast(1)
 
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val safeName = project.name.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "S5_Video" }
@@ -3831,9 +3865,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 config = config,
                 outputWidth = outWidth,
                 outputHeight = outHeight,
-                fps = fps,
+                fps = displayFps,
+                targetBitrateBps = targetBitrateBps,
                 durationUs = durationUs,
-                displayName = displayName
+                displayName = displayName,
+                previewCanvasWidthPx = previewCanvasWidthPx,
+                previewCanvasHeightPx = previewCanvasHeightPx,
+                previewDensity = previewDensity
             )
         )
 
@@ -3845,7 +3883,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     stage = "Starting background MediaProjection service…",
                     currentFrame = 0,
                     totalFrames = totalFrames,
-                    videoEncoderUsed = "H.265 (${outWidth}×${outHeight} @ $fps FPS)",
+                    videoEncoderUsed = "H.265 (${outWidth}×${outHeight} @ $displayFps FPS)",
                     audioEncoderUsed = "AAC 48 kHz",
                     elapsedSeconds = 0L,
                     totalDurationSeconds = totalDurationSeconds,
@@ -3854,7 +3892,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
 
-        val app = getApplication<Application>()
         val serviceIntent = EncodingForegroundService.createStartIntent(
             context = app,
             sessionId = sessionId,

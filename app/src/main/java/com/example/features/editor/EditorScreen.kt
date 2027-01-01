@@ -783,6 +783,12 @@ fun EditorScreen(
                 .fillMaxSize()
                 .zIndex(29f)
         ) {
+            val localDensity = androidx.compose.ui.platform.LocalDensity.current.density
+            val ratioLabel = if (project.aspectRatio == com.example.core.model.AspectRatioPreset.CUSTOM) {
+                "${project.customAspectWidth}:${project.customAspectHeight}"
+            } else {
+                project.aspectRatio.label
+            }
             ExportPanel(
                 config = state.exportConfig,
                 aspectRatio = project.aspectRatio.ratio.let {
@@ -790,11 +796,19 @@ fun EditorScreen(
                         project.resolvedAspectRatio()
                     } else it
                 },
+                aspectRatioLabel = ratioLabel,
                 projectDurationUs = project.endingPointUs,
                 exportState = state.exportState,
                 onUpdateConfig = { viewModel.updateExportConfig(it) },
                 onStartMediaProjectionExport = { resultCode, data ->
-                    viewModel.startMediaProjectionExport(resultCode, data)
+                    val canvasSz = canvasGestureBridge.canvasFrameSize
+                    viewModel.startMediaProjectionExport(
+                        resultCode = resultCode,
+                        resultData = data,
+                        previewCanvasWidthPx = canvasSz.width.toFloat(),
+                        previewCanvasHeightPx = canvasSz.height.toFloat(),
+                        previewDensity = localDensity
+                    )
                 },
                 onExportPermissionDenied = { msg -> viewModel.onExportPermissionDenied(msg) },
                 onTogglePauseExport = { viewModel.togglePauseExport() },

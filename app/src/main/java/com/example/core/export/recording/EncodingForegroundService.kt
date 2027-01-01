@@ -276,7 +276,9 @@ class EncodingForegroundService : Service() {
             muxer = activeMuxer
 
             val tab = EncodingTab.H265
-            val requestedBitrate = export.config.videoBitrateBps.coerceAtLeast(1_000_000)
+            val requestedBitrate = export.targetBitrateBps
+                .takeIf { it > 0 }
+                ?: EncodingSpec.queryMaxHardwareBitrateBps(tab.mimeType)
 
             val vEncoder = NativeVideoEncoder(
                 tab = tab,
@@ -285,10 +287,10 @@ class EncodingForegroundService : Service() {
                 existingProjectVideoBitrate = requestedBitrate,
                 muxer = activeMuxer,
                 preferredFrameRate = fps,
-                iFrameIntervalSeconds = EncodingSpec.DEFAULT_I_FRAME_INTERVAL_SECONDS,
-                keyframeIntervalSeconds = EncodingSpec.DEFAULT_KEYFRAME_INTERVAL_SECONDS,
-                idrIntervalSeconds = EncodingSpec.DEFAULT_IDR_INTERVAL_SECONDS,
-                maxBFrames = EncodingSpec.DEFAULT_B_FRAMES,
+                iFrameIntervalSeconds = export.config.iFrameIntervalSeconds.coerceAtLeast(1),
+                keyframeIntervalSeconds = export.config.keyframeIntervalSeconds.coerceAtLeast(1),
+                idrIntervalSeconds = export.config.idrIntervalSeconds.coerceAtLeast(1),
+                maxBFrames = export.config.bFrames.coerceAtLeast(0),
                 onFatalError = { err ->
                     stopRecording(fatalError = err.message ?: "Video encoder error", savePartial = false)
                 }
@@ -343,10 +345,12 @@ class EncodingForegroundService : Service() {
 
             val summary = "${tab.shortName} (${outW}×${outH}) • $fps FPS • $activeAudioCodecName"
             activeSummary = summary
-            baseWallPtsUs = System.nanoTime() / 1_000L
-            currentStage = "Capturing isolated project frames…"
+            currentStage = "Preparing video & audio decoders…"
             publishLiveState()
             updateNotification(paused = false)
+
+            // Shared start barrier ensures video frame 0 and audio sample 0 start at the EXACT same wall-clock instant
+            val startBarrier = CountDownLatch(1)
 
             // Isolated project audio stream (never captures device/other-app audio)
             val mixer = ProjectAudioPcmMixer(
@@ -356,9 +360,10 @@ class EncodingForegroundService : Service() {
                 encoder = aEncoder,
                 sampleRate = audioRate,
                 channelCount = audioChannels,
+                startBarrier = startBarrier,
+                baseWallPtsUsProvider = { baseWallPtsUs },
                 isPausedProvider = { isPaused },
                 pauseOffsetUsProvider = { currentPauseOffsetUs() },
-                baseWallPtsUs = baseWallPtsUs,
                 onError = { err ->
                     stopRecording(fatalError = err.message ?: "Audio mixing failed", savePartial = false)
                 }
@@ -374,7 +379,8 @@ class EncodingForegroundService : Service() {
                     renderHeight = targetH,
                     fps = fps,
                     durationUs = durationUs,
-                    cropSurface = cRenderer.inputSurface
+                    cropSurface = cRenderer.inputSurface,
+                    startBarrier = startBarrier
                 )
             }
 
@@ -383,7 +389,7 @@ class EncodingForegroundService : Service() {
             timerJob = serviceScope.launch {
                 while (isActive && sessionActive.get() && !tearingDown.get()) {
                     delay(1_000L)
-                    if (!isPaused) {
+                    if (!isPaused && baseWallPtsUs > 0L) {
                         val activeUs = ((System.nanoTime() / 1_000L) - baseWallPtsUs - currentPauseOffsetUs())
                             .coerceAtLeast(0L)
                         elapsedSeconds = (activeUs / 1_000_000L).coerceAtMost(totalDurationSeconds)
@@ -406,58 +412,102 @@ class EncodingForegroundService : Service() {
         renderHeight: Int,
         fps: Int,
         durationUs: Long,
-        cropSurface: android.view.Surface
+        cropSurface: android.view.Surface,
+        startBarrier: CountDownLatch
     ) {
         var localEgl: EglSurfaceRenderer? = null
         var localFrameRenderer: ProjectFrameRenderer? = null
         try {
             localEgl = EglSurfaceRenderer(cropSurface, renderWidth, renderHeight)
             eglRenderer = localEgl
-            localFrameRenderer = ProjectFrameRenderer(applicationContext, export.project, renderWidth, renderHeight)
+            localFrameRenderer = ProjectFrameRenderer(
+                context = applicationContext,
+                project = export.project,
+                width = renderWidth,
+                height = renderHeight,
+                previewCanvasWidthPx = export.previewCanvasWidthPx,
+                previewCanvasHeightPx = export.previewCanvasHeightPx,
+                previewDensity = export.previewDensity
+            )
             frameRenderer = localFrameRenderer
+            localFrameRenderer.warmUp()
 
-            val totalFrames = totalFrameCount
-            var frameIdx = 0
+            // Anchor BOTH audio and video clocks simultaneously right after decoders/EGL are ready
+            baseWallPtsUs = System.nanoTime() / 1_000L
+            currentStage = "Exporting in background…"
+            startBarrier.countDown()
 
-            while (frameIdx < totalFrames && sessionActive.get() && !tearingDown.get()) {
+            val frameIntervalUs = (1_000_000L / fps.coerceAtLeast(1).toLong()).coerceAtLeast(8_000L)
+            var nextFrameTargetUs = 0L
+            var lastRenderedWallPtsUs = -1L
+            var renderedFrames = 0
+
+            while (sessionActive.get() && !tearingDown.get()) {
                 if (isPaused) {
-                    delay(25L)
+                    delay(20L)
                     continue
                 }
 
-                val targetActiveUs = (frameIdx.toLong() * 1_000_000L) / fps.toLong()
                 val elapsedActiveUs = ((System.nanoTime() / 1_000L) - baseWallPtsUs - currentPauseOffsetUs())
                     .coerceAtLeast(0L)
-                val waitUs = targetActiveUs - elapsedActiveUs
+                if (elapsedActiveUs > durationUs) {
+                    break
+                }
+
+                val waitUs = nextFrameTargetUs - elapsedActiveUs
                 if (waitUs > 2_000L) {
                     val waitMs = (waitUs / 1_000L).coerceAtMost(20L)
                     SystemClock.sleep(waitMs)
                     continue
                 }
 
-                val frameBitmap = localFrameRenderer.renderFrame(targetActiveUs.coerceAtMost(durationUs))
-                val wallPtsUs = baseWallPtsUs + currentPauseOffsetUs() + targetActiveUs
+                // Drive BOTH content time and presentation timestamp from exact wall-clock activeUs
+                // so heavy frames never cause slow-motion video drift behind real-time audio!
+                val sampleTimeUs = elapsedActiveUs.coerceIn(0L, durationUs)
+                val frameBitmap = localFrameRenderer.renderFrame(sampleTimeUs)
+                val candidateWallPtsUs = baseWallPtsUs + currentPauseOffsetUs() + sampleTimeUs
+                val wallPtsUs = if (candidateWallPtsUs <= lastRenderedWallPtsUs) {
+                    lastRenderedWallPtsUs + 1L
+                } else {
+                    candidateWallPtsUs
+                }
+                lastRenderedWallPtsUs = wallPtsUs
                 localEgl.drawFrame(frameBitmap, wallPtsUs)
 
-                frameIdx++
-                currentFrameCount = frameIdx
-                currentProgress = (frameIdx.toFloat() / totalFrames.toFloat()).coerceIn(0f, 0.99f)
+                renderedFrames++
+                currentFrameCount = renderedFrames
+                currentProgress = (sampleTimeUs.toFloat() / durationUs.toFloat()).coerceIn(0f, 0.99f)
                 currentStage = if (isPaused) {
-                    "Paused • Frame $frameIdx / $totalFrames"
+                    "Paused • Frame $renderedFrames"
                 } else {
-                    "Exporting in background • Frame $frameIdx / $totalFrames"
+                    "Exporting in background • Frame $renderedFrames"
+                }
+
+                nextFrameTargetUs += frameIntervalUs
+                // Catch up target slot cleanly if rendering fell behind real time
+                val postRenderActiveUs = ((System.nanoTime() / 1_000L) - baseWallPtsUs - currentPauseOffsetUs())
+                    .coerceAtLeast(0L)
+                if (nextFrameTargetUs < postRenderActiveUs - frameIntervalUs) {
+                    nextFrameTargetUs = postRenderActiveUs
                 }
             }
 
-            if (sessionActive.get() && !tearingDown.get() && frameIdx >= totalFrames) {
-                // Allow the final frames and trailing audio chunk to finish muxing cleanly
-                delay(200L)
+            if (sessionActive.get() && !tearingDown.get()) {
+                // Push exact final frame at durationUs so total length matches project duration 1:1
+                val finalBitmap = localFrameRenderer.renderFrame(durationUs)
+                val finalPtsUs = maxOf(
+                    lastRenderedWallPtsUs + 1L,
+                    baseWallPtsUs + currentPauseOffsetUs() + durationUs
+                )
+                localEgl.drawFrame(finalBitmap, finalPtsUs)
+                delay(220L)
                 completedNaturally = true
                 elapsedSeconds = totalDurationSeconds
                 currentProgress = 1f
                 stopRecording(fatalError = null, savePartial = true)
             }
         } catch (t: Throwable) {
+            startBarrier.countDown()
             if (!tearingDown.get()) {
                 stopRecording(
                     fatalError = t.message ?: "Frame rendering failed during export.",
@@ -465,6 +515,7 @@ class EncodingForegroundService : Service() {
                 )
             }
         } finally {
+            startBarrier.countDown()
             synchronized(teardownLock) {
                 runCatching { localFrameRenderer?.close() }
                 runCatching { localEgl?.close() }
