@@ -407,25 +407,29 @@ private fun SingleRowSentenceRenderer(
         )
         val sentenceScale by animateFloatAsState(
             targetValue = if (showSentenceBg && isSpan) 1.04f else 1f,
-            animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
+            animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow),
             label = "sentence_bg_scale"
         )
+        val safeSentenceCorner = cornerRadius.coerceAtLeast(0.dp)
+        val safeSentencePadH = if (showSentenceBg) padH.coerceAtLeast(0.dp) else 0.dp
+        val safeSentencePadV = if (showSentenceBg) padV.coerceAtLeast(0.dp) else 0.dp
 
         Row(
             modifier = Modifier
                 .horizontalScroll(scrollState, enabled = false)
                 .graphicsLayer {
-                    scaleX = sentenceScale
-                    scaleY = sentenceScale
+                    val safeScale = sentenceScale.coerceAtLeast(0.05f)
+                    scaleX = safeScale
+                    scaleY = safeScale
                 }
-                .clip(RoundedCornerShape(cornerRadius))
+                .clip(RoundedCornerShape(safeSentenceCorner))
                 .background(
-                    if (showSentenceBg) highlightColor.copy(alpha = sentenceBgAlpha)
+                    if (showSentenceBg) highlightColor.copy(alpha = sentenceBgAlpha.coerceIn(0f, 1f))
                     else Color.Transparent
                 )
                 .padding(
-                    horizontal = if (showSentenceBg) padH else 0.dp,
-                    vertical = if (showSentenceBg) padV else 0.dp
+                    horizontal = safeSentencePadH,
+                    vertical = safeSentencePadV
                 ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(if (isSpan) 6.dp else 5.dp)
@@ -598,35 +602,41 @@ private fun HighlightBackgroundToken(
     content: @Composable () -> Unit
 ) {
     val bgAlpha by animateFloatAsState(
-        targetValue = if (showHighlightBg) highlightColor.alpha else 0f,
+        targetValue = if (showHighlightBg) highlightColor.alpha.coerceIn(0f, 1f) else 0f,
         animationSpec = tween(durationMillis = 75),
         label = "hl_bg_alpha"
     )
     val scale by animateFloatAsState(
         targetValue = if (showHighlightBg && isSpan) 1.09f else 1f,
-        animationSpec = spring(dampingRatio = 0.68f, stiffness = Spring.StiffnessMedium),
+        animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMedium),
         label = "hl_bg_scale"
     )
+    // Use non-overshooting tween + coerceAtLeast(0.dp) so padding can NEVER become negative.
+    // An underdamped spring animating toward 0.dp throws IllegalArgumentException: Padding must be non-negative.
     val animPadH by animateDpAsState(
-        targetValue = if (showHighlightBg) padH else 0.dp,
-        animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium),
+        targetValue = if (showHighlightBg) padH.coerceAtLeast(0.dp) else 0.dp,
+        animationSpec = tween(durationMillis = 90),
         label = "hl_pad_h"
     )
     val animPadV by animateDpAsState(
-        targetValue = if (showHighlightBg) padV else 0.dp,
-        animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium),
+        targetValue = if (showHighlightBg) padV.coerceAtLeast(0.dp) else 0.dp,
+        animationSpec = tween(durationMillis = 90),
         label = "hl_pad_v"
     )
 
     Box(
         modifier = Modifier
             .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
+                val safeScale = scale.coerceAtLeast(0.05f)
+                scaleX = safeScale
+                scaleY = safeScale
             }
-            .clip(RoundedCornerShape(cornerRadius))
-            .background(highlightColor.copy(alpha = bgAlpha))
-            .padding(horizontal = animPadH, vertical = animPadV),
+            .clip(RoundedCornerShape(cornerRadius.coerceAtLeast(0.dp)))
+            .background(highlightColor.copy(alpha = bgAlpha.coerceIn(0f, 1f)))
+            .padding(
+                horizontal = animPadH.coerceAtLeast(0.dp),
+                vertical = animPadV.coerceAtLeast(0.dp)
+            ),
         contentAlignment = Alignment.Center
     ) {
         content()

@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -38,6 +39,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -123,25 +125,29 @@ object CaptionGradientPresets {
 }
 
 fun CaptionGradientConfig.normalizedStops(): List<CaptionGradientStop> {
-    val sorted = stops.sortedBy { it.position.coerceIn(0f, 1f) }
+    val sanitized = stops.map { stop ->
+        val safePos = if (stop.position.isFinite()) stop.position.coerceIn(0f, 1f) else 0f
+        stop.copy(position = safePos)
+    }.sortedBy { it.position }
     return when {
-        sorted.isEmpty() -> listOf(
+        sanitized.isEmpty() -> listOf(
             CaptionGradientStop(0xFFFFFFFFL, 0f),
             CaptionGradientStop(0xFF000000L, 1f)
         )
-        sorted.size == 1 -> listOf(
-            sorted.first().copy(position = 0f),
-            sorted.first().copy(position = 1f)
+        sanitized.size == 1 -> listOf(
+            sanitized.first().copy(position = 0f),
+            sanitized.first().copy(position = 1f)
         )
-        else -> sorted.map { it.copy(position = it.position.coerceIn(0f, 1f)) }
+        else -> sanitized
     }
 }
 
 fun CaptionGradientConfig.toLinearBrush(width: Float, height: Float): Brush {
     val safeStops = normalizedStops()
-    val w = width.coerceAtLeast(1f)
-    val h = height.coerceAtLeast(1f)
-    val rad = angleDegrees * (PI.toFloat() / 180f)
+    val w = if (width.isFinite()) width.coerceAtLeast(1f) else 1f
+    val h = if (height.isFinite()) height.coerceAtLeast(1f) else 1f
+    val safeAngle = if (angleDegrees.isFinite()) angleDegrees else 0f
+    val rad = safeAngle * (PI.toFloat() / 180f)
     val dx = cos(rad)
     val dy = sin(rad)
     val halfDiag = hypot(w, h) * 0.5f
@@ -275,6 +281,10 @@ fun CaptionGradientEditorDialog(
         CaptionGradientConfig(stops = stops, angleDegrees = angleDegrees)
     }
 
+    val backdropInteraction = remember { MutableInteractionSource() }
+    val cardInteraction = remember { MutableInteractionSource() }
+    val currentStops by rememberUpdatedState(stops)
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -284,7 +294,7 @@ fun CaptionGradientEditorDialog(
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.45f))
                 .clickable(
-                    interactionSource = null,
+                    interactionSource = backdropInteraction,
                     indication = null,
                     onClick = onDismiss
                 )
@@ -299,7 +309,7 @@ fun CaptionGradientEditorDialog(
                     .background(palette.cardSurface)
                     .border(1.dp, palette.borderSubtle, RoundedCornerShape(20.dp))
                     .clickable(
-                        interactionSource = null,
+                        interactionSource = cardInteraction,
                         indication = null,
                         onClick = {}
                     )
@@ -413,20 +423,21 @@ fun CaptionGradientEditorDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(44.dp)
-                        .pointerInput(stops.size) {
+                        .pointerInput(Unit) {
                             awaitEachGesture {
                                 val down = awaitFirstDown()
                                 val barWidth = size.width.toFloat().coerceAtLeast(1f)
                                 val frac = (down.position.x / barWidth).coerceIn(0f, 1f)
-                                // Pick nearest stop
-                                val nearestIdx = stops.indices.minByOrNull { idx ->
-                                    kotlin.math.abs(stops[idx].position - frac)
+                                val snapshot = currentStops
+                                if (snapshot.isEmpty()) return@awaitEachGesture
+                                val nearestIdx = snapshot.indices.minByOrNull { idx ->
+                                    kotlin.math.abs(snapshot[idx].position - frac)
                                 } ?: 0
                                 selectedStopIndex = nearestIdx
                                 drag(down.id) { change ->
                                     change.consume()
                                     val newPos = (change.position.x / barWidth).coerceIn(0f, 1f)
-                                    stops = stops.mapIndexed { idx, s ->
+                                    stops = currentStops.mapIndexed { idx, s ->
                                         if (idx == nearestIdx) s.copy(position = newPos) else s
                                     }
                                 }
@@ -451,9 +462,11 @@ fun CaptionGradientEditorDialog(
                             style = Stroke(width = 1.dp.toPx())
                         )
 
+                        val edgeInset = 8.dp.toPx()
+                        val maxX = (size.width - edgeInset).coerceAtLeast(edgeInset)
                         stops.forEachIndexed { idx, stop ->
                             val x = (stop.position.coerceIn(0f, 1f) * size.width)
-                                .coerceIn(8.dp.toPx(), size.width - 8.dp.toPx())
+                                .coerceIn(edgeInset, maxX)
                             val isSelected = idx == safeSelectedIndex
                             val markerTop = barTop + barHeight - 2.dp.toPx()
                             val markerPath = Path().apply {

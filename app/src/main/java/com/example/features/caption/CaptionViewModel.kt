@@ -9,6 +9,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -42,6 +43,7 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
 
     private var importJob: Job? = null
     private var captionJob: Job? = null
+    private var styleSaveJob: Job? = null
     private val cancelImportFlag = AtomicBoolean(false)
 
     init {
@@ -68,11 +70,21 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun persistStyleSettings(settings: CaptionStyleSettings) {
-        viewModelScope.launch(Dispatchers.IO) {
+        styleSaveJob?.cancel()
+        styleSaveJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(200L)
             runCatching {
-                val file = styleSettingsFile
-                file.parentFile?.mkdirs()
-                file.writeText(styleJson.encodeToString(CaptionStyleSettings.serializer(), settings), Charsets.UTF_8)
+                val targetFile = styleSettingsFile
+                targetFile.parentFile?.mkdirs()
+                val tmpFile = File(targetFile.parentFile, "${targetFile.name}.tmp")
+                tmpFile.writeText(
+                    styleJson.encodeToString(CaptionStyleSettings.serializer(), settings),
+                    Charsets.UTF_8
+                )
+                if (!tmpFile.renameTo(targetFile)) {
+                    targetFile.writeText(tmpFile.readText(Charsets.UTF_8), Charsets.UTF_8)
+                    tmpFile.delete()
+                }
             }
         }
     }

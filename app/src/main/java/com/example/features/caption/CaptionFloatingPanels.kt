@@ -5,6 +5,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -81,6 +82,9 @@ fun CaptionAnchoredFloatingPopover(
     val density = LocalDensity.current
     var cardHeightPx by remember { mutableIntStateOf(0) }
 
+    val backdropInteraction = remember { MutableInteractionSource() }
+    val cardInteraction = remember { MutableInteractionSource() }
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
@@ -93,28 +97,26 @@ fun CaptionAnchoredFloatingPopover(
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.22f))
                 .clickable(
-                    interactionSource = null,
+                    interactionSource = backdropInteraction,
                     indication = null,
                     onClick = onDismiss
                 )
         ) {
-            val containerHeightPx = with(density) { maxHeight.roundToPx() }
+            val containerHeightPx = with(density) { maxHeight.roundToPx().coerceAtLeast(1) }
             val safeMarginPx = with(density) { 28.dp.roundToPx() }
+            val maxTopPx = (containerHeightPx - cardHeightPx - safeMarginPx).coerceAtLeast(safeMarginPx)
             val desiredTopPx = if (cardHeightPx > 0) {
-                // Anchor near the row's center so the floating panel opens right at that spot
                 val centeredOnAnchor = anchorTopWindowPx + (anchorHeightPx / 2) - (cardHeightPx / 2)
-                centeredOnAnchor.coerceIn(
-                    safeMarginPx,
-                    (containerHeightPx - cardHeightPx - safeMarginPx).coerceAtLeast(safeMarginPx)
-                )
+                centeredOnAnchor.coerceIn(safeMarginPx, maxTopPx)
             } else {
-                anchorTopWindowPx.coerceIn(safeMarginPx, (containerHeightPx / 2).coerceAtLeast(safeMarginPx))
+                val fallbackMax = (containerHeightPx / 2).coerceAtLeast(safeMarginPx)
+                anchorTopWindowPx.coerceIn(safeMarginPx, fallbackMax)
             }
 
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .offset { IntOffset(x = 0, y = desiredTopPx) }
+                    .offset { IntOffset(x = 0, y = desiredTopPx.coerceAtLeast(0)) }
                     .padding(horizontal = 24.dp),
                 contentAlignment = Alignment.TopCenter
             ) {
@@ -128,7 +130,7 @@ fun CaptionAnchoredFloatingPopover(
                         .background(palette.cardSurface)
                         .border(1.dp, palette.borderSubtle, RoundedCornerShape(18.dp))
                         .clickable(
-                            interactionSource = null,
+                            interactionSource = cardInteraction,
                             indication = null,
                             onClick = {}
                         )
