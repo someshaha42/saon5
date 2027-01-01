@@ -123,7 +123,7 @@
     <string name="caption_preview_title">Single-Row Preview</string>
     <string name="caption_preview_sample_badge">Sample</string>
     <string name="caption_preview_live_badge">Live Cues</string>
-    <string name="caption_preview_single_row_hint">Strictly single row — no second line or wrapping.</string>
+    <string name="caption_preview_single_row_hint">Single row • Max 5 words, clears on pauses.</string>
     <string name="cd_caption_preview_play">Play caption preview</string>
     <string name="cd_caption_preview_pause">Pause caption preview</string>
     <string name="cd_caption_preview_restart">Restart caption preview</string>

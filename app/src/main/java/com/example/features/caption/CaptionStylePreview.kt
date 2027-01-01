@@ -430,7 +430,7 @@ private fun SingleRowCaption(
                     minSpAcrossAll.sp
                 }
 
-                val word = if (frame.sentence != null) frame.word else null
+                val word = if (frame.sentence != null && !frame.isInPauseGap) frame.word else null
                 if (word == null) {
                     Spacer(Modifier.height(28.dp))
                 } else {

@@ -38,6 +38,25 @@ object CaptionTextProcessor {
         var nextIndex = 1
 
         for (seg in rawSegments) {
+            if (seg.wordTimings.isNotEmpty()) {
+                val cleanText = stripSymbols(seg.text)
+                if (cleanText.isNotEmpty()) {
+                    val cleanTimings = seg.wordTimings.mapNotNull { wt ->
+                        val cleanW = stripSymbols(wt.text)
+                        if (cleanW.isEmpty()) null else wt.copy(text = cleanW)
+                    }
+                    output += CaptionSegment(
+                        index = nextIndex++,
+                        startMs = seg.startMs.coerceAtLeast(0L),
+                        endMs = seg.endMs.coerceAtLeast(seg.startMs.coerceAtLeast(0L) + 60L),
+                        text = cleanText,
+                        noSpeechProb = seg.noSpeechProb,
+                        wordTimings = cleanTimings
+                    )
+                }
+                continue
+            }
+
             val trimmed = seg.text.trim().replace(whitespaceRegex, " ")
             if (trimmed.isEmpty()) continue
 
@@ -46,7 +65,7 @@ object CaptionTextProcessor {
                 .filter { it.isNotEmpty() }
             if (parts.isEmpty()) continue
 
-            val segDuration = max(200L, seg.endMs - seg.startMs)
+            val segDuration = max(120L, seg.endMs - seg.startMs)
             val totalWeight = parts.sumOf { it.length.toDouble() }.coerceAtLeast(1.0)
             val gapMs = if (parts.size > 1 && segDuration > parts.size * 350L) 140L else 0L
             val usableDuration = (segDuration - gapMs * (parts.size - 1)).coerceAtLeast(parts.size * 80L)

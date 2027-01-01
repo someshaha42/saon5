@@ -489,7 +489,7 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
             val success = st.processingState as? CaptionProcessingState.Success ?: return@update st
             val updatedRaw = success.result.segments.map { seg ->
                 if (seg.index == segmentIndex) {
-                    seg.copy(text = cleaned)
+                    seg.copy(text = cleaned, wordTimings = emptyList())
                 } else {
                     seg
                 }

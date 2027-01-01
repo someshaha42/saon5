@@ -35,18 +35,34 @@ object SrtFormatter {
                 .trim()
             if (cleanedText.isEmpty()) continue
 
-            val startMs = seg.startMs.coerceAtLeast(0L).let { s ->
-                if (s < lastEndMs) lastEndMs else s
-            }
-            val endMs = seg.endMs.coerceAtLeast(startMs + 200L)
+            val rawStart = seg.startMs.coerceAtLeast(0L)
+            val startMs = if (rawStart < lastEndMs) lastEndMs else rawStart
+            val deltaMs = startMs - rawStart
+            val endMs = (seg.endMs + deltaMs).coerceAtLeast(startMs + 80L)
             lastEndMs = endMs
+
+            val preservedTimings = if (seg.wordTimings.isNotEmpty()) {
+                seg.wordTimings.mapNotNull { wt ->
+                    val wClean = wt.text.trim()
+                    if (wClean.isEmpty()) {
+                        null
+                    } else {
+                        val wStart = (wt.startMs + deltaMs).coerceIn(startMs, endMs - 1L)
+                        val wEnd = (wt.endMs + deltaMs).coerceIn(wStart + 1L, endMs)
+                        CaptionWordTiming(text = wClean, startMs = wStart, endMs = wEnd)
+                    }
+                }
+            } else {
+                emptyList()
+            }
 
             normalized += CaptionSegment(
                 index = normalized.size + 1,
                 startMs = startMs,
                 endMs = endMs,
                 text = cleanedText,
-                noSpeechProb = seg.noSpeechProb
+                noSpeechProb = seg.noSpeechProb,
+                wordTimings = preservedTimings
             )
         }
         return normalized

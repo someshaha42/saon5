@@ -280,12 +280,20 @@ sealed interface CaptionLayerTarget {
 }
 
 @Serializable
+data class CaptionWordTiming(
+    val text: String,
+    val startMs: Long,
+    val endMs: Long
+)
+
+@Serializable
 data class CaptionSegment(
     val index: Int = 0,
     val startMs: Long,
     val endMs: Long,
     val text: String,
-    val noSpeechProb: Float = 0f
+    val noSpeechProb: Float = 0f,
+    val wordTimings: List<CaptionWordTiming> = emptyList()
 )
 
 data class CaptionJobResult(

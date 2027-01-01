@@ -162,6 +162,14 @@ class WhisperOnnxEngine(private val context: Context) {
 
                 val chunkSpanStart = 26f + ((chunkIndex - 1).toFloat() / totalChunks.toFloat()) * 68f
                 val chunkSpanWidth = 68f / totalChunks.toFloat()
+                val chunkEndSample = (seekSample + remainingSamples).coerceAtMost(totalSamples)
+
+                // Skip dead-silence chunks immediately so silence produces zero stale captions and runs faster.
+                if (!SpeechActivityDetector.hasSpeech(decoded.samples, seekSample, chunkEndSample)) {
+                    seekSample += chunkSamplesLimit
+                    continue
+                }
+
                 val maxNewTokens = computeMaxNewTokens(language, chunkDurationSec, useKvCache)
 
                 onProgress(
@@ -271,6 +279,9 @@ class WhisperOnnxEngine(private val context: Context) {
                     val parsed = buildChunkSegments(
                         tokens = emittedTokens,
                         tokenizer = tokenizer,
+                        samples = decoded.samples,
+                        chunkStartSample = seekSample,
+                        chunkEndSample = chunkEndSample,
                         chunkStartMs = chunkStartMs,
                         chunkDurationMs = chunkDurationMs,
                         totalDurationMs = decoded.durationMs
@@ -726,6 +737,9 @@ class WhisperOnnxEngine(private val context: Context) {
     private fun buildChunkSegments(
         tokens: List<Int>,
         tokenizer: WhisperOnnxTokenizer,
+        samples: FloatArray,
+        chunkStartSample: Int,
+        chunkEndSample: Int,
         chunkStartMs: Long,
         chunkDurationMs: Long,
         totalDurationMs: Long
@@ -735,17 +749,21 @@ class WhisperOnnxEngine(private val context: Context) {
         val text = tokenizer.decodeTokenBytes(tokens)
         if (text.isBlank()) return ChunkParseResult(emptyList(), null)
 
-        val endMs = (chunkStartMs + chunkDurationMs.coerceAtLeast(300L)).coerceAtMost(
-            totalDurationMs.coerceAtLeast(chunkStartMs + 300L)
+        val endMs = (chunkStartMs + chunkDurationMs.coerceAtLeast(180L)).coerceAtMost(
+            totalDurationMs.coerceAtLeast(chunkStartMs + 180L)
         )
+        val alignedSegments = SpeechActivityDetector.buildSpeechAlignedSegments(
+            rawText = text,
+            samples = samples,
+            chunkStartSample = chunkStartSample,
+            chunkEndSample = chunkEndSample,
+            chunkStartMs = chunkStartMs,
+            chunkEndMs = endMs
+        )
+        if (alignedSegments.isEmpty()) return ChunkParseResult(emptyList(), null)
+
         return ChunkParseResult(
-            segments = listOf(
-                CaptionSegment(
-                    startMs = chunkStartMs,
-                    endMs = endMs,
-                    text = text
-                )
-            ),
+            segments = alignedSegments,
             seekAdvanceSamples = null
         )
     }
