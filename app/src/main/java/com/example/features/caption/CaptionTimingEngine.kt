@@ -52,8 +52,9 @@ object CaptionTimingEngine {
     private val whitespaceRegex = Regex("\\s+")
 
     private val sampleRawSegments = listOf(
-        CaptionSegment(index = 1, startMs = 0L, endMs = 2250L, text = "Is it lovely today?"),
-        CaptionSegment(index = 2, startMs = 2650L, endMs = 4950L, text = "Win $500 right now!")
+        CaptionSegment(index = 1, startMs = 0L, endMs = 2200L, text = "Hello everyone welcome to my channel"),
+        CaptionSegment(index = 2, startMs = 2600L, endMs = 4900L, text = "Today we learn something lovely"),
+        CaptionSegment(index = 3, startMs = 5300L, endMs = 7300L, text = "Win $500 right now")
     )
 
     fun buildTimeline(segments: List<CaptionSegment>): CaptionTimeline {

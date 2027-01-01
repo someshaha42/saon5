@@ -2,7 +2,6 @@ package com.example.features.caption
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -14,7 +13,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -152,15 +150,15 @@ fun CaptionStylePreviewCard(
             }
         }
 
-        // Fixed single-row cinema stage — NEVER wraps onto a second line
+        // Fixed single-row cinema stage — NEVER wraps onto a second line or clips highlight edges
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(86.dp)
+                .height(94.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .background(Color.Black.copy(alpha = 0.88f))
                 .border(1.dp, palette.borderSubtle, RoundedCornerShape(12.dp))
-                .padding(horizontal = 14.dp)
+                .padding(horizontal = 10.dp, vertical = 8.dp)
                 .testTag("caption_preview_stage"),
             contentAlignment = Alignment.Center
         ) {
@@ -299,6 +297,11 @@ private fun SingleRowSentenceRenderer(
     val padH = (styleSettings.highlightSizePercent.coerceIn(0, 100) * 0.14f).dp
     val padV = (styleSettings.highlightSizePercent.coerceIn(0, 100) * 0.08f).dp
 
+    val wordGapDp = 6.dp
+    val emojiGapDp = 3.dp
+    val outerSafePadH = if (styleSettings.highlightEnabled) padH + 4.dp else 4.dp
+    val outerSafePadV = if (styleSettings.highlightEnabled) padV + 2.dp else 2.dp
+
     val displayLineText = remember(sentence.words, styleSettings.emojiEnabled) {
         sentence.words.joinToString(" ") { w ->
             if (styleSettings.emojiEnabled && w.emoji != null) "${w.text} ${w.emoji}" else w.text
@@ -306,15 +309,33 @@ private fun SingleRowSentenceRenderer(
     }
 
     BoxWithConstraints(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = outerSafePadH, vertical = outerSafePadV),
         contentAlignment = Alignment.Center
     ) {
-        val availableWidthPx = with(density) { (maxWidth - 16.dp).toPx().coerceAtLeast(1f) }
-        val fittedFontSize = remember(displayLineText, availableWidthPx, styleSettings.highlightSizePercent) {
-            val extraPadReserve = styleSettings.highlightSizePercent * 0.25f
+        val spacingReservePx = with(density) {
+            val wordGaps = (sentence.words.size - 1).coerceAtLeast(0) * wordGapDp.toPx()
+            val emojiGaps = if (styleSettings.emojiEnabled) {
+                sentence.words.count { it.emoji != null } * emojiGapDp.toPx()
+            } else {
+                0f
+            }
+            // Extra stroke width cushion so stroke/highlight never touch container edge
+            val strokeReserve = if (styleSettings.strokeEnabled) {
+                (styleSettings.strokeWidth * 0.85f).dp.toPx()
+            } else {
+                0f
+            }
+            wordGaps + emojiGaps + strokeReserve + 8.dp.toPx()
+        }
+        val availableWidthPx = with(density) { maxWidth.toPx() - spacingReservePx }.coerceAtLeast(40f)
+
+        // Auto-fit the ENTIRE current sentence cleanly into a single stationary row (NO scrolling/marquee).
+        val fittedFontSize = remember(displayLineText, availableWidthPx) {
             computeSingleRowFontSize(
                 text = displayLineText,
-                maxWidthPx = (availableWidthPx - with(density) { extraPadReserve.dp.toPx() }).coerceAtLeast(40f),
+                maxWidthPx = availableWidthPx,
                 measureTextWidth = { candidateSp ->
                     textMeasurer.measure(
                         text = AnnotatedString(displayLineText),
@@ -328,36 +349,22 @@ private fun SingleRowSentenceRenderer(
                     ).size.width.toFloat()
                 },
                 maxSp = 21f,
-                minSp = 13f
+                minSp = 8f
             )
         }
 
-        val scrollState = rememberScrollState()
-        val sentenceProgress = if (sentence.words.size > 1 && activeWordIndex >= 0) {
-            activeWordIndex.toFloat() / (sentence.words.size - 1).toFloat()
-        } else {
-            0f
-        }
-        LaunchedEffect(sentence.id, activeWordIndex, scrollState.maxValue) {
-            if (scrollState.maxValue > 0) {
-                val target = (scrollState.maxValue * sentenceProgress).toInt()
-                    .coerceIn(0, scrollState.maxValue)
-                scrollState.scrollTo(target)
-            }
-        }
-
+        // Completely stationary, centered single-row sentence (cue 1 -> clear -> cue 2 -> clear -> cue 3).
+        // Zero horizontalScroll so first and last word highlight borders are NEVER clipped!
         Row(
-            modifier = Modifier.horizontalScroll(scrollState, enabled = false),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(wordGapDp, Alignment.CenterHorizontally)
         ) {
-            // Backend highlight mode is strictly locked to WORD level
             sentence.words.forEach { word ->
                 val isWordActive = word.wordIndex == activeWordIndex
                 val showEmoji = styleSettings.emojiEnabled && word.emoji != null
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    horizontalArrangement = Arrangement.spacedBy(emojiGapDp)
                 ) {
                     Box(
                         modifier = Modifier.staticHighlightBackground(
@@ -404,12 +411,19 @@ private fun SingleRowWordRenderer(
     val padV = (styleSettings.highlightSizePercent.coerceIn(0, 100) * 0.10f).dp
     val showEmoji = styleSettings.emojiEnabled && word.emoji != null
     val measureText = if (showEmoji) "${word.text} ${word.emoji}" else word.text
+    val outerSafePadH = if (styleSettings.highlightEnabled) padH + 6.dp else 6.dp
+    val outerSafePadV = if (styleSettings.highlightEnabled) padV + 2.dp else 2.dp
 
     BoxWithConstraints(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = outerSafePadH, vertical = outerSafePadV),
         contentAlignment = Alignment.Center
     ) {
-        val availableWidthPx = with(density) { (maxWidth - 20.dp).toPx().coerceAtLeast(1f) }
+        val strokeReservePx = with(density) {
+            if (styleSettings.strokeEnabled) (styleSettings.strokeWidth * 0.9f).dp.toPx() else 0f
+        }
+        val availableWidthPx = with(density) { maxWidth.toPx() - strokeReservePx - 8.dp.toPx() }.coerceAtLeast(40f)
         val fittedFontSize = remember(measureText, availableWidthPx) {
             computeSingleRowFontSize(
                 text = measureText,
@@ -427,14 +441,13 @@ private fun SingleRowWordRenderer(
                     ).size.width.toFloat()
                 },
                 maxSp = 28f,
-                minSp = 15f
+                minSp = 10f
             )
         }
 
-        // Backend highlight mode is strictly locked to WORD level
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
         ) {
             Box(
                 modifier = Modifier.staticHighlightBackground(
