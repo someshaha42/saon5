@@ -114,10 +114,17 @@ class RemoverForegroundService : Service() {
             val sidecarFile = mgr.getComponentFile(RemoverComponentRole.SIDECAR_METADATA)
             val configFile = mgr.getComponentFile(RemoverComponentRole.VERSION_CONFIG)
 
-            if (backboneFile == null || mattingFile == null || birefnetFile == null) {
+            val hasWithoutBgPipeline = backboneFile != null && mattingFile != null && birefnetFile != null
+            val u2netpFile = if (!hasWithoutBgPipeline) {
+                mgr.ensureBuiltInU2NetPExtracted()
+            } else {
+                null
+            }
+
+            if (!hasWithoutBgPipeline && u2netpFile == null) {
                 RemoverSessionManager.onProcessingError(
-                    "Pipeline Incomplete",
-                    "Please import all 6 required model files from a single ZIP archive."
+                    "Model Unavailable",
+                    "Built-in U²-NetP model could not be extracted. You can also import the 6-file v4 ZIP archive."
                 )
                 return
             }
@@ -150,16 +157,26 @@ class RemoverForegroundService : Service() {
             val outPng = mgr.createOutputPngFile(jobId)
             val engine = WithoutBgOnnxEngine(applicationContext)
             val outcome = try {
-                engine.runPipeline(
-                    sourceBitmap = bitmap,
-                    outputPngFile = outPng,
-                    backboneFile = backboneFile,
-                    mattingFile = mattingFile,
-                    birefnetFile = birefnetFile,
-                    sidecarFile = sidecarFile,
-                    configFile = configFile
-                ) { pct, stage, branch, category, curPss, peakPss ->
-                    updateProgress(jobId, pct, stage, mediaName, mode, branch, category, curPss, peakPss)
+                if (hasWithoutBgPipeline) {
+                    engine.runPipeline(
+                        sourceBitmap = bitmap,
+                        outputPngFile = outPng,
+                        backboneFile = backboneFile!!,
+                        mattingFile = mattingFile!!,
+                        birefnetFile = birefnetFile!!,
+                        sidecarFile = sidecarFile,
+                        configFile = configFile
+                    ) { pct, stage, branch, category, curPss, peakPss ->
+                        updateProgress(jobId, pct, stage, mediaName, mode, branch, category, curPss, peakPss)
+                    }
+                } else {
+                    engine.runU2NetP(
+                        sourceBitmap = bitmap,
+                        outputPngFile = outPng,
+                        u2netpFile = u2netpFile!!
+                    ) { pct, stage, branch, category, curPss, peakPss ->
+                        updateProgress(jobId, pct, stage, mediaName, mode, branch, category, curPss, peakPss)
+                    }
                 }
             } finally {
                 bitmap.recycle()

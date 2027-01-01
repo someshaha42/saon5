@@ -74,6 +74,58 @@ class RemoverModelManager(private val context: Context) {
         return runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
     }
 
+    val builtInModelDir: File
+        get() = File(context.filesDir, RemoverSpec.BUILTIN_U2NETP_DIR_NAME).apply { mkdirs() }
+
+    val builtInU2NetPFile: File
+        get() = File(builtInModelDir, RemoverSpec.BUILTIN_U2NETP_FILE_NAME)
+
+    fun hasBuiltInU2NetPAsset(): Boolean {
+        return runCatching {
+            val entries = context.assets.list(RemoverSpec.BUILTIN_U2NETP_ASSET_DIR) ?: emptyArray()
+            RemoverSpec.BUILTIN_U2NETP_FILE_NAME in entries
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Copies the bundled U²-NetP ONNX model from APK assets to private app storage once,
+     * atomically via a `.tmp` file so interrupted writes never corrupt the model.
+     */
+    fun ensureBuiltInU2NetPExtracted(): File? {
+        val target = builtInU2NetPFile
+        val expectedAssetSize = runCatching {
+            context.assets.openFd(RemoverSpec.BUILTIN_U2NETP_ASSET_PATH).use { it.length }
+        }.getOrDefault(-1L)
+
+        val alreadyValid = target.exists() && target.length() > 0L &&
+            (expectedAssetSize <= 0L || target.length() == expectedAssetSize)
+        if (alreadyValid) return target
+
+        if (!hasBuiltInU2NetPAsset()) return null
+
+        val tmp = File(builtInModelDir, "${RemoverSpec.BUILTIN_U2NETP_FILE_NAME}.tmp")
+        return try {
+            context.assets.open(RemoverSpec.BUILTIN_U2NETP_ASSET_PATH).use { input ->
+                FileOutputStream(tmp).use { output ->
+                    input.copyTo(output, bufferSize = 256 * 1024)
+                }
+            }
+            if (tmp.length() <= 0L) {
+                tmp.delete()
+                return null
+            }
+            if (target.exists()) target.delete()
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+            if (target.exists() && target.length() > 0L) target else null
+        } catch (_: Throwable) {
+            runCatching { tmp.delete() }
+            null
+        }
+    }
+
     fun loadResults(): List<RemoverResultItem> {
         val list = runCatching {
             if (!resultsMetaFile.exists()) return@runCatching emptyList()

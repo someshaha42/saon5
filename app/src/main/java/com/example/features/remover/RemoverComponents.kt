@@ -55,6 +55,7 @@ import java.util.Locale
 @Composable
 fun RemoverComponentsCard(
     manifest: RemoverManifest,
+    isBuiltInReady: Boolean,
     isImporting: Boolean,
     isBusy: Boolean,
     importProgressPercent: Int,
@@ -64,7 +65,7 @@ fun RemoverComponentsCard(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalS5Palette.current
-    val ready = manifest.allRequiredReady
+    val ready = manifest.allRequiredReady || isBuiltInReady
     val badgeBg = if (ready) palette.successGreenSurface else palette.accentBlueSurface
     val badgeFg = if (ready) palette.successGreen else palette.accentBlue
 
@@ -90,10 +91,13 @@ fun RemoverComponentsCard(
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 15.sp
                 )
-                val subtitle = if (manifest.sourceArchiveName.isNotBlank()) {
-                    "v${manifest.version.ifBlank { RemoverSpec.EXPECTED_VERSION }} • ${manifest.sourceArchiveName}"
-                } else {
-                    "withoutBG Open Weights v4 (10.12.4) • 1 ZIP"
+                val subtitle = when {
+                    manifest.sourceArchiveName.isNotBlank() ->
+                        "v${manifest.version.ifBlank { RemoverSpec.EXPECTED_VERSION }} • ${manifest.sourceArchiveName}"
+                    isBuiltInReady ->
+                        "U²-NetP built-in active • Optional: import v4 ZIP"
+                    else ->
+                        "withoutBG Open Weights v4 (10.12.4) • 1 ZIP"
                 }
                 Text(
                     text = subtitle,
@@ -111,8 +115,13 @@ fun RemoverComponentsCard(
                     .background(badgeBg)
                     .padding(horizontal = 9.dp, vertical = 4.dp)
             ) {
+                val badgeText = if (manifest.allRequiredReady || !isBuiltInReady) {
+                    "${manifest.importedCount}/6 Ready"
+                } else {
+                    "Built-in Ready"
+                }
                 Text(
-                    text = "${manifest.importedCount}/6 Ready",
+                    text = badgeText,
                     color = badgeFg,
                     fontFamily = JetBrainsMonoFont,
                     fontWeight = FontWeight.SemiBold,
@@ -271,10 +280,10 @@ fun RemoverResultCard(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalS5Palette.current
-    val branchColor = if (item.branch == RemoverRouteBranch.MATTING) {
-        palette.accentBlue
-    } else {
-        palette.effectAccent
+    val branchColor = when (item.branch) {
+        RemoverRouteBranch.MATTING -> palette.accentBlue
+        RemoverRouteBranch.BIREFNET -> palette.effectAccent
+        RemoverRouteBranch.U2NETP -> palette.successGreen
     }
     val aspect = (item.width.toFloat() / item.height.coerceAtLeast(1).toFloat()).coerceIn(0.6f, 2.0f)
 

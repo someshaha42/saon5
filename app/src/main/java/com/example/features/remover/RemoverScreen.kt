@@ -211,7 +211,11 @@ fun RemoverScreen(
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    text = stringResource(R.string.remover_badge_offline),
+                    text = if (state.manifest.allRequiredReady || !state.isBuiltInReady) {
+                        stringResource(R.string.remover_badge_offline)
+                    } else {
+                        stringResource(R.string.remover_badge_builtin)
+                    },
                     color = if (state.isPipelineReady) palette.successGreen else palette.textSecondary,
                     fontFamily = JetBrainsMonoFont,
                     fontWeight = FontWeight.SemiBold,
@@ -614,6 +618,7 @@ fun RemoverScreen(
                 item(key = "components_card") {
                     RemoverComponentsCard(
                         manifest = state.manifest,
+                        isBuiltInReady = state.isBuiltInReady,
                         isImporting = importingJob != null,
                         isBusy = state.isBusy,
                         importProgressPercent = importingJob?.progressPercent ?: 0,

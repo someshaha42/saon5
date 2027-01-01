@@ -49,15 +49,21 @@ object RemoverSessionManager {
         }
         if (initialized.compareAndSet(false, true)) {
             val mgr = modelManager!!
+            val hasAsset = mgr.hasBuiltInU2NetPAsset()
+            if (hasAsset) {
+                _state.update { it.copy(isBuiltInReady = true) }
+            }
             scope.launch {
                 val manifest = mgr.loadManifest()
                 val results = mgr.loadResults()
                 val notices = mgr.readThirdPartyNotices()
+                val builtInFile = if (hasAsset) mgr.ensureBuiltInU2NetPExtracted() else null
                 _state.update {
                     it.copy(
                         manifest = manifest,
                         results = results,
-                        noticesText = notices
+                        noticesText = notices,
+                        isBuiltInReady = builtInFile != null
                     )
                 }
             }
@@ -206,7 +212,7 @@ object RemoverSessionManager {
         val snap = _state.value
         val media = snap.selectedMedia
         if (!snap.isPipelineReady) {
-            _state.update { it.copy(statusBanner = "Import all 6 required model files first.") }
+            _state.update { it.copy(statusBanner = "Built-in model is preparing, or import the v4 model ZIP.") }
             return false
         }
         if (media == null) {

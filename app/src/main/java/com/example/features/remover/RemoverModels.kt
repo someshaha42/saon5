@@ -17,6 +17,11 @@ object RemoverSpec {
     const val FILE_NOTICES = "THIRD_PARTY_NOTICES.md"
 
     const val GALLERY_RELATIVE_PATH = "Pictures/S5 Editor/Remover"
+
+    const val BUILTIN_U2NETP_ASSET_DIR = "remover_u2netp"
+    const val BUILTIN_U2NETP_FILE_NAME = "u2netp.onnx"
+    const val BUILTIN_U2NETP_ASSET_PATH = "$BUILTIN_U2NETP_ASSET_DIR/$BUILTIN_U2NETP_FILE_NAME"
+    const val BUILTIN_U2NETP_DIR_NAME = "remover_u2netp"
 }
 
 @Serializable
@@ -110,7 +115,8 @@ enum class RemoverMediaMode {
 @Serializable
 enum class RemoverRouteBranch(val label: String) {
     MATTING("withoutBG Matting"),
-    BIREFNET("BiRefNet General")
+    BIREFNET("BiRefNet General"),
+    U2NETP("U²-NetP (Built-in)")
 }
 
 @Serializable
@@ -184,10 +190,11 @@ data class RemoverSessionState(
     val results: List<RemoverResultItem> = emptyList(),
     val statusBanner: String? = null,
     val noticesText: String? = null,
-    val lastMeasuredMemory: RemoverMemoryStats? = null
+    val lastMeasuredMemory: RemoverMemoryStats? = null,
+    val isBuiltInReady: Boolean = false
 ) {
     val isPipelineReady: Boolean
-        get() = manifest.allRequiredReady
+        get() = manifest.allRequiredReady || isBuiltInReady
 
     val isBusy: Boolean
         get() = jobState is RemoverJobState.Importing || jobState is RemoverJobState.Processing
