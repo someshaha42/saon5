@@ -1,7 +1,5 @@
 package com.example.features.caption
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -61,7 +59,7 @@ private enum class CaptionPopoverTarget {
 /**
  * Caption Style & Color Card with 2 tabs:
  * - Style: Row View (Sentence/Word), Highlight (ON/OFF background-only + Sentence/Word/Letter
- *          + existing UnifiedColorButton + Background arrow popup for Radius & Size), Animation (Simple/Span)
+ *          + existing UnifiedColorButton + Background arrow popup for Radius & Size)
  * - Color: Text Color, Shadow, Stroke — each with independent ON/OFF toggle + anchored floating popover
  *          opened strictly when tapping the row label/arrow (NOT when toggling the switch).
  */
@@ -373,33 +371,6 @@ private fun StyleTabContent(
                 }
             }
         }
-
-        // 3. Animation (Simple | Span)
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                text = stringResource(R.string.caption_animation_label),
-                color = palette.textSecondary,
-                fontFamily = InterFont,
-                fontWeight = FontWeight.Medium,
-                fontSize = 12.sp
-            )
-            CaptionSegmentedSelector(
-                options = listOf(
-                    SegmentedOption(
-                        value = CaptionAnimationMode.SIMPLE,
-                        label = stringResource(R.string.caption_animation_simple),
-                        testTag = "caption_anim_simple"
-                    ),
-                    SegmentedOption(
-                        value = CaptionAnimationMode.SPAN,
-                        label = stringResource(R.string.caption_animation_span),
-                        testTag = "caption_anim_span"
-                    )
-                ),
-                selectedValue = styleSettings.animationMode,
-                onSelect = { mode -> onUpdateStyleSettings { it.copy(animationMode = mode) } }
-            )
-        }
     }
 }
 
@@ -586,16 +557,8 @@ private fun <T> CaptionSegmentedSelector(
     ) {
         options.forEach { option ->
             val isSelected = option.value == selectedValue
-            val bgColor by animateColorAsState(
-                targetValue = if (isSelected) palette.accentBlue else Color.Transparent,
-                animationSpec = tween(140),
-                label = "segment_bg"
-            )
-            val textColor by animateColorAsState(
-                targetValue = if (isSelected) palette.onPrimaryAction else palette.textSecondary,
-                animationSpec = tween(140),
-                label = "segment_text"
-            )
+            val bgColor = if (isSelected) palette.accentBlue else Color.Transparent
+            val textColor = if (isSelected) palette.onPrimaryAction else palette.textSecondary
 
             Box(
                 modifier = Modifier

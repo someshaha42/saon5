@@ -27,12 +27,6 @@ enum class CaptionHighlightMode {
 }
 
 @Serializable
-enum class CaptionAnimationMode {
-    SIMPLE,
-    SPAN
-}
-
-@Serializable
 enum class CaptionStyleTab {
     STYLE,
     COLOR
@@ -67,7 +61,6 @@ data class CaptionStyleSettings(
     val highlightColorArgb: Long = 0xFFD6FF1AL,
     val highlightRadiusPercent: Int = 28,
     val highlightSizePercent: Int = 24,
-    val animationMode: CaptionAnimationMode = CaptionAnimationMode.SIMPLE,
     // Color tab: 1. Text Color
     val textColorEnabled: Boolean = true,
     val textColorPaintMode: CaptionPaintMode = CaptionPaintMode.COLOR,

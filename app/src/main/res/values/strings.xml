@@ -118,9 +118,6 @@
     <string name="caption_highlight_word">Word</string>
     <string name="caption_highlight_letter">Letter</string>
     <string name="caption_highlight_color">Highlight Color</string>
-    <string name="caption_animation_label">Animation</string>
-    <string name="caption_animation_simple">Simple</string>
-    <string name="caption_animation_span">Span</string>
     <string name="caption_preview_title">Single-Row Preview</string>
     <string name="caption_preview_sample_badge">Sample</string>
     <string name="caption_preview_live_badge">Live Cues</string>

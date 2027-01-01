@@ -1,7 +1,5 @@
 package com.example.features.caption
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -386,16 +384,8 @@ private fun CaptionPaintModeSelector(
     ) {
         options.forEach { (mode, label) ->
             val isSelected = mode == selectedMode
-            val bgColor by animateColorAsState(
-                targetValue = if (isSelected) palette.accentBlue else Color.Transparent,
-                animationSpec = tween(140),
-                label = "paint_mode_bg"
-            )
-            val textColor by animateColorAsState(
-                targetValue = if (isSelected) palette.onPrimaryAction else palette.textSecondary,
-                animationSpec = tween(140),
-                label = "paint_mode_text"
-            )
+            val bgColor = if (isSelected) palette.accentBlue else Color.Transparent
+            val textColor = if (isSelected) palette.onPrimaryAction else palette.textSecondary
             Box(
                 modifier = Modifier
                     .weight(1f)
