@@ -77,6 +77,7 @@ fun CaptionScreen(
     onSelectHomeTab: () -> Unit,
     onSelectRemoverTab: () -> Unit = {},
     onSelectEraserTab: () -> Unit = {},
+    onSelectAudioTab: () -> Unit = {},
     onBack: () -> Unit,
     onImportModelUri: (android.net.Uri) -> Unit,
     onCancelModelImport: () -> Unit,
@@ -362,7 +363,8 @@ fun CaptionScreen(
                 onSelectHome = onSelectHomeTab,
                 onSelectCaption = {},
                 onSelectRemover = onSelectRemoverTab,
-                onSelectEraser = onSelectEraserTab
+                onSelectEraser = onSelectEraserTab,
+                onSelectAudio = onSelectAudioTab
             )
         }
     }

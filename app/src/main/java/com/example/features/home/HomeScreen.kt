@@ -72,7 +72,8 @@ fun HomeScreen(
     onDeleteSelected: () -> Unit,
     onOpenCaption: () -> Unit = {},
     onOpenRemover: () -> Unit = {},
-    onOpenEraser: () -> Unit = {}
+    onOpenEraser: () -> Unit = {},
+    onOpenAudio: () -> Unit = {}
 ) {
     val palette = LocalS5Palette.current
     var renamingProject by remember { mutableStateOf<EditorProject?>(null) }
@@ -172,7 +173,8 @@ fun HomeScreen(
                 onSelectHome = {},
                 onSelectCaption = onOpenCaption,
                 onSelectRemover = onOpenRemover,
-                onSelectEraser = onOpenEraser
+                onSelectEraser = onOpenEraser,
+                onSelectAudio = onOpenAudio
             )
         }
     }

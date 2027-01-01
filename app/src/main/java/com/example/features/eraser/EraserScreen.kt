@@ -95,6 +95,7 @@ fun EraserScreen(
     onSelectHomeTab: () -> Unit,
     onSelectCaptionTab: () -> Unit,
     onSelectRemoverTab: () -> Unit,
+    onSelectAudioTab: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -388,7 +389,8 @@ fun EraserScreen(
                 onSelectHome = onSelectHomeTab,
                 onSelectCaption = onSelectCaptionTab,
                 onSelectRemover = onSelectRemoverTab,
-                onSelectEraser = {}
+                onSelectEraser = {},
+                onSelectAudio = onSelectAudioTab
             )
         }
     }

@@ -34,10 +34,10 @@ import com.example.ui.icons.AppIcons
 import com.example.ui.theme.InterFont
 import com.example.ui.theme.LocalS5Palette
 
-enum class PrimaryTab { HOME, CAPTION, REMOVER, ERASER }
+enum class PrimaryTab { HOME, CAPTION, REMOVER, ERASER, AUDIO }
 
 /**
- * Clean 4-tab bottom navigation bar shared by Home, Caption, Remover, and Eraser screens.
+ * Clean 5-tab bottom navigation bar shared by Home, Caption, Remover, Eraser, and Audio screens.
  * Matches S5 Editor's crisp flat bar aesthetic and guarantees 48.dp+ touch targets.
  */
 @Composable
@@ -47,6 +47,7 @@ fun PrimaryBottomTabBar(
     onSelectCaption: () -> Unit,
     onSelectRemover: () -> Unit = {},
     onSelectEraser: () -> Unit = {},
+    onSelectAudio: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val palette = LocalS5Palette.current
@@ -65,7 +66,7 @@ fun PrimaryBottomTabBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(62.dp)
-                .padding(horizontal = 6.dp),
+                .padding(horizontal = 4.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -99,6 +100,14 @@ fun PrimaryBottomTabBar(
                 selected = activeTab == PrimaryTab.ERASER,
                 testTag = "nav_tab_eraser",
                 onClick = onSelectEraser,
+                modifier = Modifier.weight(1f)
+            )
+            PrimaryTabItem(
+                icon = AppIcons.AudioTool.tab,
+                label = stringResource(R.string.nav_audio),
+                selected = activeTab == PrimaryTab.AUDIO,
+                testTag = "nav_tab_audio",
+                onClick = onSelectAudio,
                 modifier = Modifier.weight(1f)
             )
         }
@@ -135,7 +144,7 @@ private fun PrimaryTabItem(
             modifier = Modifier
                 .clip(RoundedCornerShape(16.dp))
                 .background(pillBg)
-                .padding(horizontal = 12.dp, vertical = 5.dp),
+                .padding(horizontal = 8.dp, vertical = 5.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
@@ -151,7 +160,7 @@ private fun PrimaryTabItem(
                 color = fg,
                 fontFamily = InterFont,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                fontSize = 11.sp,
+                fontSize = 10.sp,
                 maxLines = 1
             )
         }

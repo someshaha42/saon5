@@ -37,6 +37,7 @@ import com.example.features.caption.CaptionViewModel
 import com.example.features.editor.AppRoute
 import com.example.features.editor.EditorScreen
 import com.example.features.editor.EditorViewModel
+import com.example.features.audio.AudioToolScreen
 import com.example.features.home.HomeScreen
 import com.example.features.eraser.EraserScreen
 import com.example.features.panels.ProjectSettingsPanel
@@ -69,6 +70,7 @@ class MainActivity : ComponentActivity() {
             val captionFromEditor by viewModel.captionFromEditor.collectAsStateWithLifecycle()
             val removerFromEditor by viewModel.removerFromEditor.collectAsStateWithLifecycle()
             val eraserFromEditor by viewModel.eraserFromEditor.collectAsStateWithLifecycle()
+            val audioFromEditor by viewModel.audioFromEditor.collectAsStateWithLifecycle()
             val lifecycleOwner = LocalLifecycleOwner.current
             DisposableEffect(lifecycleOwner, viewModel) {
                 val observer = LifecycleEventObserver { _, event ->
@@ -119,7 +121,8 @@ class MainActivity : ComponentActivity() {
                                 onDeleteSelected = { viewModel.deleteSelectedHomeProjects() },
                                 onOpenCaption = { viewModel.openCaption() },
                                 onOpenRemover = { viewModel.openRemover() },
-                                onOpenEraser = { viewModel.openEraser() }
+                                onOpenEraser = { viewModel.openEraser() },
+                                onOpenAudio = { viewModel.openAudio() }
                             )
                             AnimatedVisibility(
                                 visible = state.showCreateProjectSheet,
@@ -198,6 +201,7 @@ class MainActivity : ComponentActivity() {
                             onSelectHomeTab = { viewModel.goHome() },
                             onSelectRemoverTab = { viewModel.openRemover() },
                             onSelectEraserTab = { viewModel.openEraser() },
+                            onSelectAudioTab = { viewModel.openAudio() },
                             onBack = { viewModel.closeCaption() },
                             onImportModelUri = { captionViewModel.importOrReplaceModel(it) },
                             onCancelModelImport = { captionViewModel.cancelModelImport() },
@@ -225,6 +229,7 @@ class MainActivity : ComponentActivity() {
                             onSelectHomeTab = { viewModel.goHome() },
                             onSelectCaptionTab = { viewModel.openCaption() },
                             onSelectEraserTab = { viewModel.openEraser() },
+                            onSelectAudioTab = { viewModel.openAudio() },
                             onBack = { viewModel.closeRemover() }
                         )
                     }
@@ -237,7 +242,21 @@ class MainActivity : ComponentActivity() {
                             onSelectHomeTab = { viewModel.goHome() },
                             onSelectCaptionTab = { viewModel.openCaption() },
                             onSelectRemoverTab = { viewModel.openRemover() },
+                            onSelectAudioTab = { viewModel.openAudio() },
                             onBack = { viewModel.closeEraser() }
+                        )
+                    }
+                    AppRoute.AUDIO -> {
+                        BackHandler {
+                            viewModel.closeAudio()
+                        }
+                        AudioToolScreen(
+                            showBottomTabBar = !audioFromEditor,
+                            onSelectHomeTab = { viewModel.goHome() },
+                            onSelectCaptionTab = { viewModel.openCaption() },
+                            onSelectRemoverTab = { viewModel.openRemover() },
+                            onSelectEraserTab = { viewModel.openEraser() },
+                            onBack = { viewModel.closeAudio() }
                         )
                     }
                 }

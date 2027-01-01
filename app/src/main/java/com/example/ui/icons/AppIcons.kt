@@ -214,4 +214,16 @@ object AppIcons {
         val savedCheck: ImageVector = Icons.Rounded.CheckCircle
         val useAgain: ImageVector = Icons.Rounded.Refresh
     }
+
+    object AudioTool {
+        val tab: ImageVector = Icons.Rounded.GraphicEq
+        val video: ImageVector = Icons.Rounded.Videocam
+        val music: ImageVector = Icons.Rounded.MusicNote
+        val importModel: ImageVector = Icons.Rounded.FolderOpen
+        val separation: ImageVector = Icons.Rounded.Layers
+        val noiseRemove: ImageVector = Icons.Rounded.AutoFixHigh
+        val export: ImageVector = Icons.Rounded.Save
+        val exportedCheck: ImageVector = Icons.Rounded.CheckCircle
+        val audioFile: ImageVector = Icons.Rounded.AudioFile
+    }
 }
