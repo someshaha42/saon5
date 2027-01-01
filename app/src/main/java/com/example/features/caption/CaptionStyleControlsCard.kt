@@ -15,10 +15,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -62,12 +67,18 @@ private enum class CaptionPopoverTarget {
  *          + existing UnifiedColorButton + Background arrow popup for Radius & Size)
  * - Color: Text Color, Shadow, Stroke — each with independent ON/OFF toggle + anchored floating popover
  *          opened strictly when tapping the row label/arrow (NOT when toggling the switch).
- * - Emoji: Single ON/OFF toggle. Word-level emojis are always generated in the background.
+ * - Font: System Font default + importable custom .ttf/.otf/.ttc fonts with automatic
+ *         script/glyph fallback to System Font preserving weight and slant.
  */
 @Composable
 fun CaptionStyleControlsCard(
     styleSettings: CaptionStyleSettings,
+    importedFonts: List<ImportedCaptionFont>,
+    activeCaptionSampleText: String,
     onUpdateStyleSettings: ((CaptionStyleSettings) -> CaptionStyleSettings) -> Unit,
+    onImportFontClick: () -> Unit,
+    onSelectFont: (String?) -> Unit,
+    onDeleteFont: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalS5Palette.current
@@ -105,7 +116,7 @@ fun CaptionStyleControlsCard(
             )
         }
 
-        // Top tabs: Style | Color | Emoji
+        // Top tabs: Style | Color | Font
         CaptionSegmentedSelector(
             options = listOf(
                 SegmentedOption(
@@ -119,9 +130,9 @@ fun CaptionStyleControlsCard(
                     testTag = "caption_tab_color"
                 ),
                 SegmentedOption(
-                    value = CaptionStyleTab.EMOJI,
-                    label = stringResource(R.string.caption_tab_emoji),
-                    testTag = "caption_tab_emoji"
+                    value = CaptionStyleTab.FONT,
+                    label = stringResource(R.string.caption_tab_font),
+                    testTag = "caption_tab_font"
                 )
             ),
             selectedValue = activeTab,
@@ -153,12 +164,14 @@ fun CaptionStyleControlsCard(
                 )
             }
 
-            CaptionStyleTab.EMOJI -> {
-                EmojiTabContent(
-                    enabled = styleSettings.emojiEnabled,
-                    onToggle = { enabled ->
-                        onUpdateStyleSettings { it.copy(emojiEnabled = enabled) }
-                    }
+            CaptionStyleTab.FONT -> {
+                FontTabContent(
+                    importedFonts = importedFonts,
+                    selectedFontId = styleSettings.selectedFontId,
+                    activeCaptionSampleText = activeCaptionSampleText,
+                    onImportFontClick = onImportFontClick,
+                    onSelectFont = onSelectFont,
+                    onDeleteFont = onDeleteFont
                 )
             }
         }
@@ -372,68 +385,196 @@ private fun StyleTabContent(
 }
 
 @Composable
-private fun EmojiTabContent(
-    enabled: Boolean,
-    onToggle: (Boolean) -> Unit
+private fun FontTabContent(
+    importedFonts: List<ImportedCaptionFont>,
+    selectedFontId: String?,
+    activeCaptionSampleText: String,
+    onImportFontClick: () -> Unit,
+    onSelectFont: (String?) -> Unit,
+    onDeleteFont: (String) -> Unit
 ) {
     val palette = LocalS5Palette.current
+    val selectedFont = remember(importedFonts, selectedFontId) {
+        selectedFontId?.let { id -> importedFonts.firstOrNull { it.id == id } }
+    }
+    val resolvedForCaption = remember(selectedFont, activeCaptionSampleText) {
+        CaptionFontManager.resolveCaptionFont(selectedFont, activeCaptionSampleText)
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // Import font button (.ttf / .otf / .ttc)
+        Button(
+            onClick = onImportFontClick,
+            shape = RoundedCornerShape(12.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = palette.accentBlue,
+                contentColor = palette.onPrimaryAction
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("caption_font_import_button")
+        ) {
+            Icon(
+                imageVector = AppIcons.Media.upload,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = stringResource(R.string.caption_font_import),
+                fontFamily = InterFont,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 13.sp
+            )
+        }
+
+        // Script mismatch fallback notice (e.g. English font selected for Hindi/Bengali captions)
+        if (selectedFont != null && resolvedForCaption.isFallbackToSystem) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.accentBlueSurface)
+                    .border(1.dp, palette.accentBlue.copy(alpha = 0.28f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 9.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.caption_font_script_fallback_note),
+                    color = palette.textPrimary,
+                    fontFamily = InterFont,
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp
+                )
+            }
+        }
+
+        // 1. Default System Font row
+        val isSystemSelected = selectedFont == null
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(58.dp)
+                .height(56.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .background(palette.cardRecessed)
                 .border(
                     width = 1.dp,
-                    color = if (enabled) palette.accentBlue.copy(alpha = 0.45f) else palette.borderSubtle,
+                    color = if (isSystemSelected) palette.accentBlue else palette.borderSubtle,
                     shape = RoundedCornerShape(12.dp)
                 )
-                .padding(horizontal = 14.dp),
+                .clickable(role = Role.RadioButton) { onSelectFont(null) }
+                .semantics { selected = isSystemSelected }
+                .padding(horizontal = 14.dp)
+                .testTag("caption_font_system_row"),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                Icon(
-                    imageVector = AppIcons.EffectsAndDepth.sparkle,
-                    contentDescription = null,
-                    tint = if (enabled) palette.accentBlue else palette.textSecondary,
-                    modifier = Modifier.size(20.dp)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.caption_font_system),
+                    color = palette.textPrimary,
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.SansSerif,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = stringResource(R.string.caption_emoji_toggle_label),
-                    color = palette.textPrimary,
+                    text = stringResource(R.string.caption_font_system_subtitle),
+                    color = palette.textSecondary,
                     fontFamily = InterFont,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 14.sp
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-
-            Switch(
-                checked = enabled,
-                onCheckedChange = onToggle,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = palette.onPrimaryAction,
-                    checkedTrackColor = palette.accentBlue,
-                    uncheckedThumbColor = palette.textSecondary,
-                    uncheckedTrackColor = palette.cardElevated
-                ),
-                modifier = Modifier.testTag("caption_emoji_toggle")
-            )
+            if (isSystemSelected) {
+                Icon(
+                    imageVector = AppIcons.Common.checkCircle,
+                    contentDescription = null,
+                    tint = palette.accentBlue,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
         }
 
-        Text(
-            text = stringResource(R.string.caption_emoji_hint),
-            color = palette.textSecondary,
-            fontFamily = InterFont,
-            fontSize = 12.sp,
-            lineHeight = 17.sp
-        )
+        // 2. Imported fonts listed line by line
+        if (importedFonts.isEmpty()) {
+            Text(
+                text = stringResource(R.string.caption_font_empty_hint),
+                color = palette.textSecondary,
+                fontFamily = InterFont,
+                fontSize = 12.sp,
+                lineHeight = 17.sp
+            )
+        } else {
+            importedFonts.forEach { font ->
+                val isSelected = font.id == selectedFontId
+                val previewResolved = remember(font) {
+                    CaptionFontManager.resolveCaptionFont(font, font.displayName)
+                }
+                val weightLabel = remember(font) {
+                    CaptionFontManager.describeWeight(font)
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(58.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(palette.cardRecessed)
+                        .border(
+                            width = 1.dp,
+                            color = if (isSelected) palette.accentBlue else palette.borderSubtle,
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                        .clickable(role = Role.RadioButton) { onSelectFont(font.id) }
+                        .semantics { selected = isSelected }
+                        .padding(start = 14.dp, end = 4.dp)
+                        .testTag("caption_font_row_${font.id}"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = font.displayName,
+                            color = palette.textPrimary,
+                            fontFamily = previewResolved.fontFamily,
+                            fontWeight = previewResolved.fontWeight,
+                            fontStyle = previewResolved.fontStyle,
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = weightLabel,
+                            color = palette.textSecondary,
+                            fontFamily = JetBrainsMonoFont,
+                            fontSize = 10.sp,
+                            maxLines = 1
+                        )
+                    }
+                    if (isSelected) {
+                        Icon(
+                            imageVector = AppIcons.Common.checkCircle,
+                            contentDescription = null,
+                            tint = palette.accentBlue,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = { onDeleteFont(font.id) },
+                        modifier = Modifier.testTag("caption_font_delete_${font.id}")
+                    ) {
+                        Icon(
+                            imageVector = AppIcons.Common.deleteOutlined,
+                            contentDescription = stringResource(R.string.cd_caption_delete_font, font.displayName),
+                            tint = palette.textSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

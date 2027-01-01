@@ -63,14 +63,15 @@ import java.util.Locale
  * Strict single-row caption preview card with ZERO animations.
  *
  * - Highlight is locked strictly to WORD level in the backend (background-only via drawBehind).
- * - Never displays punctuation or symbols.
- * - Attaches pre-generated word emojis directly beside their matching words when emojiEnabled is ON.
+ * - Never displays punctuation, symbols, or emojis.
+ * - Uses the selected custom font or falls back cleanly to System Font preserving weight/slant.
  * - Renders Text Color (solid or gradient), Shadow + Outer Glow, and Stroke (solid or gradient).
  */
 @Composable
 fun CaptionStylePreviewCard(
     segments: List<CaptionSegment>,
     styleSettings: CaptionStyleSettings,
+    selectedFont: ImportedCaptionFont? = null,
     onUpdateStyleSettings: ((CaptionStyleSettings) -> CaptionStyleSettings) -> Unit,
     modifier: Modifier = Modifier,
     isSample: Boolean = false
@@ -78,6 +79,12 @@ fun CaptionStylePreviewCard(
     val palette = LocalS5Palette.current
     val timeline = remember(segments, isSample) {
         CaptionTimingEngine.buildTimeline(segments, isSampleOverride = isSample)
+    }
+    val allSampleText = remember(timeline.sentences) {
+        timeline.sentences.joinToString(" ") { it.text }
+    }
+    val resolvedFont = remember(selectedFont, allSampleText) {
+        CaptionFontManager.resolveCaptionFont(selectedFont, allSampleText)
     }
 
     var isPlaying by remember(timeline) { mutableStateOf(true) }
@@ -162,7 +169,8 @@ fun CaptionStylePreviewCard(
             SingleRowStaticCaption(
                 timeline = timeline,
                 frame = frame,
-                styleSettings = styleSettings
+                styleSettings = styleSettings,
+                resolvedFont = resolvedFont
             )
         }
 
@@ -251,7 +259,8 @@ fun CaptionStylePreviewCard(
 private fun SingleRowStaticCaption(
     timeline: CaptionTimeline,
     frame: ActiveCaptionFrame,
-    styleSettings: CaptionStyleSettings
+    styleSettings: CaptionStyleSettings,
+    resolvedFont: ResolvedCaptionFont
 ) {
     val textMeasurer = rememberTextMeasurer()
     val density = LocalDensity.current
@@ -261,7 +270,6 @@ private fun SingleRowStaticCaption(
             val padH = (styleSettings.highlightSizePercent.coerceIn(0, 100) * 0.14f).dp
             val padV = (styleSettings.highlightSizePercent.coerceIn(0, 100) * 0.08f).dp
             val wordGapDp = 6.dp
-            val emojiGapDp = 3.dp
             val outerSafePadH = if (styleSettings.highlightEnabled) padH + 4.dp else 4.dp
             val outerSafePadV = if (styleSettings.highlightEnabled) padV + 2.dp else 2.dp
 
@@ -276,7 +284,7 @@ private fun SingleRowStaticCaption(
                 val uniformFontSize = remember(
                     timeline.sentences,
                     maxWidth,
-                    styleSettings.emojiEnabled,
+                    resolvedFont,
                     styleSettings.strokeEnabled,
                     styleSettings.strokeWidth,
                     density
@@ -287,18 +295,11 @@ private fun SingleRowStaticCaption(
                     }
                     var minSpAcrossAll = 21f
                     for (s in timeline.sentences) {
-                        val lineText = s.words.joinToString(" ") { w ->
-                            if (styleSettings.emojiEnabled && w.emoji != null) "${w.text} ${w.emoji}" else w.text
-                        }
+                        val lineText = s.words.joinToString(" ") { it.text }
                         if (lineText.isEmpty()) continue
                         val spacingReservePx = with(density) {
                             val wordGaps = (s.words.size - 1).coerceAtLeast(0) * wordGapDp.toPx()
-                            val emojiGaps = if (styleSettings.emojiEnabled) {
-                                s.words.count { it.emoji != null } * emojiGapDp.toPx()
-                            } else {
-                                0f
-                            }
-                            wordGaps + emojiGaps + strokeReservePx + 8.dp.toPx()
+                            wordGaps + strokeReservePx + 8.dp.toPx()
                         }
                         val availableWidthPx = (containerWidthPx - spacingReservePx).coerceAtLeast(40f)
                         val fitSp = computeSingleRowFontSize(
@@ -308,8 +309,9 @@ private fun SingleRowStaticCaption(
                                 textMeasurer.measure(
                                     text = AnnotatedString(lineText),
                                     style = TextStyle(
-                                        fontFamily = InterFont,
-                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = resolvedFont.fontFamily,
+                                        fontWeight = resolvedFont.fontWeight,
+                                        fontStyle = resolvedFont.fontStyle,
                                         fontSize = candidateSp
                                     ),
                                     maxLines = 1,
@@ -335,8 +337,8 @@ private fun SingleRowStaticCaption(
                         activeWordIndex = frame.activeWordIndex,
                         fontSize = uniformFontSize,
                         styleSettings = styleSettings,
-                        wordGapDp = wordGapDp,
-                        emojiGapDp = emojiGapDp
+                        resolvedFont = resolvedFont,
+                        wordGapDp = wordGapDp
                     )
                 }
             }
@@ -359,7 +361,7 @@ private fun SingleRowStaticCaption(
                 val uniformFontSize = remember(
                     timeline.sentences,
                     maxWidth,
-                    styleSettings.emojiEnabled,
+                    resolvedFont,
                     styleSettings.strokeEnabled,
                     styleSettings.strokeWidth,
                     density
@@ -373,8 +375,7 @@ private fun SingleRowStaticCaption(
                     var minSpAcrossAll = 28f
                     for (s in timeline.sentences) {
                         for (w in s.words) {
-                            val showEmoji = styleSettings.emojiEnabled && w.emoji != null
-                            val measureText = if (showEmoji) "${w.text} ${w.emoji}" else w.text
+                            val measureText = w.text
                             if (measureText.isEmpty()) continue
                             val fitSp = computeSingleRowFontSize(
                                 text = measureText,
@@ -383,8 +384,9 @@ private fun SingleRowStaticCaption(
                                     textMeasurer.measure(
                                         text = AnnotatedString(measureText),
                                         style = TextStyle(
-                                            fontFamily = InterFont,
-                                            fontWeight = FontWeight.Bold,
+                                            fontFamily = resolvedFont.fontFamily,
+                                            fontWeight = resolvedFont.fontWeight,
+                                            fontStyle = resolvedFont.fontStyle,
                                             fontSize = candidateSp
                                         ),
                                         maxLines = 1,
@@ -409,7 +411,8 @@ private fun SingleRowStaticCaption(
                     SingleRowWordRenderer(
                         word = word,
                         fontSize = uniformFontSize,
-                        styleSettings = styleSettings
+                        styleSettings = styleSettings,
+                        resolvedFont = resolvedFont
                     )
                 }
             }
@@ -423,8 +426,8 @@ private fun SingleRowSentenceRenderer(
     activeWordIndex: Int,
     fontSize: TextUnit,
     styleSettings: CaptionStyleSettings,
-    wordGapDp: Dp,
-    emojiGapDp: Dp
+    resolvedFont: ResolvedCaptionFont,
+    wordGapDp: Dp
 ) {
     val highlightColor = remember(styleSettings.highlightColorArgb) {
         Color(styleSettings.highlightColorArgb.toInt())
@@ -441,35 +444,22 @@ private fun SingleRowSentenceRenderer(
     ) {
         sentence.words.forEach { word ->
             val isWordActive = word.wordIndex == activeWordIndex
-            val showEmoji = styleSettings.emojiEnabled && word.emoji != null
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(emojiGapDp)
+            Box(
+                modifier = Modifier.staticHighlightBackground(
+                    visible = styleSettings.highlightEnabled && isWordActive,
+                    color = highlightColor,
+                    cornerRadius = cornerRadius,
+                    padH = padH,
+                    padV = padV
+                ),
+                contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier.staticHighlightBackground(
-                        visible = styleSettings.highlightEnabled && isWordActive,
-                        color = highlightColor,
-                        cornerRadius = cornerRadius,
-                        padH = padH,
-                        padV = padV
-                    ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    StyledCaptionText(
-                        text = word.text,
-                        fontSize = fontSize,
-                        styleSettings = styleSettings
-                    )
-                }
-                if (showEmoji) {
-                    Text(
-                        text = word.emoji.orEmpty(),
-                        fontSize = (fontSize.value * 0.92f).sp,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
+                StyledCaptionText(
+                    text = word.text,
+                    fontSize = fontSize,
+                    styleSettings = styleSettings,
+                    resolvedFont = resolvedFont
+                )
             }
         }
     }
@@ -479,7 +469,8 @@ private fun SingleRowSentenceRenderer(
 private fun SingleRowWordRenderer(
     word: TimedWord,
     fontSize: TextUnit,
-    styleSettings: CaptionStyleSettings
+    styleSettings: CaptionStyleSettings,
+    resolvedFont: ResolvedCaptionFont
 ) {
     val highlightColor = remember(styleSettings.highlightColorArgb) {
         Color(styleSettings.highlightColorArgb.toInt())
@@ -487,36 +478,23 @@ private fun SingleRowWordRenderer(
     val cornerRadius = (styleSettings.highlightRadiusPercent.coerceIn(0, 100) * 0.28f).dp
     val padH = (styleSettings.highlightSizePercent.coerceIn(0, 100) * 0.18f).dp
     val padV = (styleSettings.highlightSizePercent.coerceIn(0, 100) * 0.10f).dp
-    val showEmoji = styleSettings.emojiEnabled && word.emoji != null
 
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
+    Box(
+        modifier = Modifier.staticHighlightBackground(
+            visible = styleSettings.highlightEnabled,
+            color = highlightColor,
+            cornerRadius = cornerRadius,
+            padH = padH,
+            padV = padV
+        ),
+        contentAlignment = Alignment.Center
     ) {
-        Box(
-            modifier = Modifier.staticHighlightBackground(
-                visible = styleSettings.highlightEnabled,
-                color = highlightColor,
-                cornerRadius = cornerRadius,
-                padH = padH,
-                padV = padV
-            ),
-            contentAlignment = Alignment.Center
-        ) {
-            StyledCaptionText(
-                text = word.text,
-                fontSize = fontSize,
-                styleSettings = styleSettings
-            )
-        }
-        if (showEmoji) {
-            Text(
-                text = word.emoji.orEmpty(),
-                fontSize = (fontSize.value * 0.92f).sp,
-                maxLines = 1,
-                softWrap = false
-            )
-        }
+        StyledCaptionText(
+            text = word.text,
+            fontSize = fontSize,
+            styleSettings = styleSettings,
+            resolvedFont = resolvedFont
+        )
     }
 }
 
@@ -556,10 +534,10 @@ private fun Modifier.staticHighlightBackground(
 private fun StyledCaptionText(
     text: String,
     fontSize: TextUnit,
-    styleSettings: CaptionStyleSettings
+    styleSettings: CaptionStyleSettings,
+    resolvedFont: ResolvedCaptionFont
 ) {
     val density = LocalDensity.current
-    val baseFontWeight = FontWeight.Bold
 
     val textWidthPx = with(density) { (text.length.coerceAtLeast(1) * fontSize.toPx() * 0.62f).coerceAtLeast(12f) }
     val textHeightPx = with(density) { (fontSize.toPx() * 1.25f).coerceAtLeast(12f) }
@@ -569,13 +547,15 @@ private fun StyledCaptionText(
         styleSettings.textColorPaintMode,
         styleSettings.textColorArgb,
         styleSettings.textGradient,
+        resolvedFont,
         fontSize,
         textWidthPx,
         textHeightPx
     ) {
         val base = TextStyle(
-            fontFamily = InterFont,
-            fontWeight = baseFontWeight,
+            fontFamily = resolvedFont.fontFamily,
+            fontWeight = resolvedFont.fontWeight,
+            fontStyle = resolvedFont.fontStyle,
             fontSize = fontSize
         )
         when {
@@ -646,8 +626,9 @@ private fun StyledCaptionText(
             Text(
                 text = text,
                 style = TextStyle(
-                    fontFamily = InterFont,
-                    fontWeight = baseFontWeight,
+                    fontFamily = resolvedFont.fontFamily,
+                    fontWeight = resolvedFont.fontWeight,
+                    fontStyle = resolvedFont.fontStyle,
                     fontSize = fontSize,
                     color = outerGlowShadow.color,
                     shadow = outerGlowShadow
@@ -658,8 +639,9 @@ private fun StyledCaptionText(
             Text(
                 text = text,
                 style = TextStyle(
-                    fontFamily = InterFont,
-                    fontWeight = baseFontWeight,
+                    fontFamily = resolvedFont.fontFamily,
+                    fontWeight = resolvedFont.fontWeight,
+                    fontStyle = resolvedFont.fontStyle,
                     fontSize = fontSize,
                     color = Color.Transparent,
                     shadow = outerGlowShadow
@@ -673,8 +655,9 @@ private fun StyledCaptionText(
             Text(
                 text = text,
                 style = TextStyle(
-                    fontFamily = InterFont,
-                    fontWeight = baseFontWeight,
+                    fontFamily = resolvedFont.fontFamily,
+                    fontWeight = resolvedFont.fontWeight,
+                    fontStyle = resolvedFont.fontStyle,
                     fontSize = fontSize,
                     color = shadowObject.color,
                     shadow = shadowObject
@@ -687,8 +670,9 @@ private fun StyledCaptionText(
         if (strokeWidthPx > 0f) {
             val strokeStyle = if (styleSettings.strokePaintMode == CaptionPaintMode.GRADIENT) {
                 TextStyle(
-                    fontFamily = InterFont,
-                    fontWeight = baseFontWeight,
+                    fontFamily = resolvedFont.fontFamily,
+                    fontWeight = resolvedFont.fontWeight,
+                    fontStyle = resolvedFont.fontStyle,
                     fontSize = fontSize,
                     brush = styleSettings.strokeGradient.toLinearBrush(textWidthPx, textHeightPx),
                     drawStyle = Stroke(
@@ -699,8 +683,9 @@ private fun StyledCaptionText(
                 )
             } else {
                 TextStyle(
-                    fontFamily = InterFont,
-                    fontWeight = baseFontWeight,
+                    fontFamily = resolvedFont.fontFamily,
+                    fontWeight = resolvedFont.fontWeight,
+                    fontStyle = resolvedFont.fontStyle,
                     fontSize = fontSize,
                     color = Color(styleSettings.strokeColorArgb.toInt()),
                     drawStyle = Stroke(

@@ -16,8 +16,7 @@ data class TimedWord(
     val startMs: Long,
     val endMs: Long,
     val wordIndex: Int,
-    val letters: List<TimedLetter>,
-    val emoji: String? = null
+    val letters: List<TimedLetter>
 )
 
 data class TimedSentence(
@@ -45,7 +44,7 @@ data class ActiveCaptionFrame(
 
 /**
  * Converts clean symbol-free Whisper caption cues (or preview sample sentences) into
- * deterministic sentence- and word-level timestamps with optional word-attached emojis.
+ * deterministic sentence- and word-level timestamps with zero emojis.
  */
 object CaptionTimingEngine {
 
@@ -54,17 +53,17 @@ object CaptionTimingEngine {
     private val sampleRawSegments = listOf(
         CaptionSegment(index = 1, startMs = 0L, endMs = 2200L, text = "Hello everyone welcome to my channel"),
         CaptionSegment(index = 2, startMs = 2600L, endMs = 4900L, text = "Today we learn something lovely"),
-        CaptionSegment(index = 3, startMs = 5300L, endMs = 7300L, text = "Win $500 right now")
+        CaptionSegment(index = 3, startMs = 5300L, endMs = 7300L, text = "Win 500 right now")
     )
 
     /**
-     * Builds a complete, editable sample [CaptionJobResult] containing normalized segments,
-     * pre-generated word-level emojis, and ready-to-export SRT output.
+     * Builds a complete, editable sample [CaptionJobResult] containing normalized segments
+     * and ready-to-export SRT output.
      */
     fun createSampleJobResult(): CaptionJobResult {
         val processed = CaptionTextProcessor.processRawSegments(sampleRawSegments)
         val normalized = SrtFormatter.normalizeSegments(processed)
-        val srt = SrtFormatter.formatSrt(normalized, includeEmojis = false)
+        val srt = SrtFormatter.formatSrt(normalized)
         val durationMs = normalized.lastOrNull()?.endMs ?: 0L
         return CaptionJobResult(
             layerId = "__sample__",
@@ -99,21 +98,11 @@ object CaptionTimingEngine {
         var sentenceId = 0
 
         for (segment in segments) {
-            // Ensure no punctuation slips through even if segment came from an older cache
-            val (cleanText, emojiMap) = if (segment.wordEmojis.isNotEmpty() &&
-                segment.text == CaptionTextProcessor.stripSymbols(segment.text)
-            ) {
-                segment.text.trim().replace(whitespaceRegex, " ") to segment.wordEmojis
-            } else {
-                val (cleaned, extracted) = CaptionTextProcessor.extractCleanWordsAndEmojis(segment.text)
-                val merged = if (segment.wordEmojis.isNotEmpty()) segment.wordEmojis else extracted
-                cleaned to merged
-            }
-
+            val cleanText = segment.text.trim().replace(whitespaceRegex, " ")
             if (cleanText.isEmpty()) continue
             val startMs = segment.startMs.coerceAtLeast(0L)
             val endMs = segment.endMs.coerceAtLeast(startMs + 120L)
-            val words = buildWords(cleanText, startMs, endMs, emojiMap)
+            val words = buildWords(cleanText, startMs, endMs)
             if (words.isNotEmpty()) {
                 sentences.add(
                     TimedSentence(
@@ -138,8 +127,7 @@ object CaptionTimingEngine {
     private fun buildWords(
         sentenceText: String,
         startMs: Long,
-        endMs: Long,
-        emojiMap: Map<Int, String>
+        endMs: Long
     ): List<TimedWord> {
         val rawWords = sentenceText.split(whitespaceRegex).filter { it.isNotEmpty() }
         if (rawWords.isEmpty()) return emptyList()
@@ -171,8 +159,7 @@ object CaptionTimingEngine {
                     startMs = wordCursor,
                     endMs = wordEnd,
                     wordIndex = wordIdx,
-                    letters = letters,
-                    emoji = emojiMap[wordIdx]
+                    letters = letters
                 )
             )
             wordCursor = wordEnd

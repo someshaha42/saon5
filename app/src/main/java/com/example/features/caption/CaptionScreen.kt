@@ -84,6 +84,9 @@ fun CaptionScreen(
     onSaveSrtUri: (android.net.Uri) -> Unit,
     onDismissStatusMessage: () -> Unit,
     onUpdateStyleSettings: ((CaptionStyleSettings) -> CaptionStyleSettings) -> Unit,
+    onImportFontUri: (android.net.Uri) -> Unit,
+    onSelectFont: (String?) -> Unit,
+    onDeleteFont: (String) -> Unit,
     onEditSegment: (Int, String) -> Unit,
     onUpdateVideoExportConfig: (ExportConfig) -> Unit,
     onStartVideoExport: () -> Unit,
@@ -98,6 +101,12 @@ fun CaptionScreen(
         if (uri != null) onImportModelUri(uri)
     }
 
+    val fontPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) onImportFontUri(uri)
+    }
+
     val srtSaveLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/x-subrip")
     ) { uri ->
@@ -105,6 +114,17 @@ fun CaptionScreen(
     }
 
     val successResult = (state.processingState as? CaptionProcessingState.Success)?.result
+    val selectedFont = remember(state.styleSettings.selectedFontId, state.importedFonts) {
+        state.styleSettings.selectedFontId?.let { id ->
+            state.importedFonts.firstOrNull { it.id == id }
+        }
+    }
+    val activeSampleText = remember(successResult?.segments, successResult?.isSample) {
+        CaptionTimingEngine.buildTimeline(
+            segments = successResult?.segments.orEmpty(),
+            isSampleOverride = successResult?.isSample ?: true
+        ).sentences.joinToString(" ") { it.text }
+    }
     var editingSegment by remember { mutableStateOf<CaptionSegment?>(null) }
     var showExportDialog by remember { mutableStateOf(false) }
 
@@ -252,21 +272,27 @@ fun CaptionScreen(
                     )
                 }
 
-                // Card 3: Strict Single-Row Live Animated Preview
+                // Card 3: Strict Single-Row Live Preview
                 item(key = "style_preview_card") {
                     CaptionStylePreviewCard(
                         segments = successResult?.segments.orEmpty(),
                         styleSettings = state.styleSettings,
+                        selectedFont = selectedFont,
                         onUpdateStyleSettings = onUpdateStyleSettings,
                         isSample = successResult?.isSample ?: true
                     )
                 }
 
-                // Card 4: Style & Color Tabs with Floating Panels
+                // Card 4: Style, Color & Font Tabs with Floating Panels
                 item(key = "style_controls_card") {
                     CaptionStyleControlsCard(
                         styleSettings = state.styleSettings,
-                        onUpdateStyleSettings = onUpdateStyleSettings
+                        importedFonts = state.importedFonts,
+                        activeCaptionSampleText = activeSampleText,
+                        onUpdateStyleSettings = onUpdateStyleSettings,
+                        onImportFontClick = { fontPickerLauncher.launch(arrayOf("*/*")) },
+                        onSelectFont = onSelectFont,
+                        onDeleteFont = onDeleteFont
                     )
                 }
 
@@ -316,7 +342,6 @@ fun CaptionScreen(
                         ) { segment ->
                             CaptionSegmentRow(
                                 segment = segment,
-                                showEmojis = state.styleSettings.emojiEnabled,
                                 onEditClick = { editingSegment = segment }
                             )
                         }
@@ -1050,7 +1075,6 @@ private fun CaptionResultsHeaderCard(
 @Composable
 private fun CaptionSegmentRow(
     segment: CaptionSegment,
-    showEmojis: Boolean,
     onEditClick: () -> Unit
 ) {
     val palette = LocalS5Palette.current
@@ -1097,7 +1121,7 @@ private fun CaptionSegmentRow(
             }
         }
         Text(
-            text = SrtFormatter.renderSegmentText(segment, includeEmojis = showEmojis),
+            text = segment.text,
             color = palette.textPrimary,
             fontFamily = InterFont,
             fontSize = 14.sp,

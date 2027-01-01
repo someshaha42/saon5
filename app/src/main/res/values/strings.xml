@@ -143,9 +143,13 @@
     <string name="caption_gradient_apply">OK</string>
     <string name="caption_gradient_cancel">Cancel</string>
     <string name="caption_reset">Reset</string>
-    <string name="caption_tab_emoji">Emoji</string>
-    <string name="caption_emoji_toggle_label">Show Emojis</string>
-    <string name="caption_emoji_hint">Matching word emojis are always prepared during caption generation. Turn this ON to display each emoji beside its matching word, or OFF to hide them.</string>
+    <string name="caption_tab_font">Font</string>
+    <string name="caption_font_import">Import Font</string>
+    <string name="caption_font_system">System Font</string>
+    <string name="caption_font_system_subtitle">Default for all languages</string>
+    <string name="caption_font_empty_hint">No custom fonts imported yet. Import a .ttf or .otf font file to use it for matching languages.</string>
+    <string name="caption_font_script_fallback_note">Selected font doesn\'t support this caption\'s language script — using System Font with matching weight.</string>
+    <string name="cd_caption_delete_font">Delete font %1$s</string>
     <string name="caption_edit_dialog_title">Edit Caption #%1$d</string>
     <string name="caption_edit_text_label">Caption text</string>
     <string name="caption_edit_save">Save</string>

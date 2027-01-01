@@ -25,7 +25,7 @@ enum class CaptionRowViewMode {
 enum class CaptionStyleTab {
     STYLE,
     COLOR,
-    EMOJI
+    FONT
 }
 
 @Serializable
@@ -58,8 +58,8 @@ data class CaptionStyleSettings(
     val highlightSizePercent: Int = 24,
     // Preview stage background color (defaults to Green)
     val previewBackgroundColorArgb: Long = 0xFF00C853L,
-    // Emoji tab: independent display toggle (emojis are always generated in background)
-    val emojiEnabled: Boolean = false,
+    // Font tab: null = System Font, otherwise matches an ImportedCaptionFont.id
+    val selectedFontId: String? = null,
     // Color tab: 1. Text Color
     val textColorEnabled: Boolean = true,
     val textColorPaintMode: CaptionPaintMode = CaptionPaintMode.COLOR,
@@ -91,6 +91,15 @@ data class CaptionStyleSettings(
         angleDegrees = 45f
     ),
     val strokeWidth: Int = 8
+)
+
+@Serializable
+data class ImportedCaptionFont(
+    val id: String,
+    val displayName: String,
+    val fileName: String,
+    val filePath: String,
+    val addedAtMillis: Long = 0L
 )
 
 @Serializable
@@ -157,8 +166,7 @@ data class CaptionSegment(
     val startMs: Long,
     val endMs: Long,
     val text: String,
-    val noSpeechProb: Float = 0f,
-    val wordEmojis: Map<Int, String> = emptyMap()
+    val noSpeechProb: Float = 0f
 )
 
 data class CaptionJobResult(
@@ -200,6 +208,7 @@ data class CaptionUiState(
     val processingState: CaptionProcessingState = CaptionProcessingState.Idle,
     val layerTarget: CaptionLayerTarget = CaptionLayerTarget.NoProject,
     val styleSettings: CaptionStyleSettings = CaptionStyleSettings(),
+    val importedFonts: List<ImportedCaptionFont> = emptyList(),
     val videoExportConfig: ExportConfig = ExportConfig(),
     val videoExportState: ExportState = ExportState.Idle,
     val statusMessage: String? = null,

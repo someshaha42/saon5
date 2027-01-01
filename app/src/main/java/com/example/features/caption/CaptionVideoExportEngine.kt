@@ -16,8 +16,6 @@ import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
-import androidx.core.content.res.ResourcesCompat
-import com.example.R
 import com.example.core.export.CodecCapabilityProbe
 import com.example.core.export.EglSurfaceRenderer
 import com.example.core.export.ExportConfig
@@ -47,7 +45,7 @@ import kotlin.math.sin
  *
  * Renders the exact current Caption Style (uniform font scale, preview background color,
  * word-only highlight pill with radius/size, solid/gradient text, shadow/outer glow,
- * solid/gradient stroke, and optional word-attached emojis) with ZERO animations.
+ * solid/gradient stroke, and selected custom/system font with script fallback) with ZERO animations.
  */
 object CaptionVideoExportEngine {
 
@@ -60,6 +58,7 @@ object CaptionVideoExportEngine {
         segments: List<CaptionSegment>,
         isSample: Boolean,
         styleSettings: CaptionStyleSettings,
+        selectedFont: ImportedCaptionFont? = null,
         config: ExportConfig,
         sourceName: String?,
         onProgress: (ExportState.Running) -> Unit
@@ -111,9 +110,9 @@ object CaptionVideoExportEngine {
             videoEncoder.start()
 
             val renderer = CaptionCanvasFrameRenderer(
-                context = context,
                 timeline = timeline,
                 styleSettings = styleSettings,
+                selectedFont = selectedFont,
                 width = outWidth,
                 height = outHeight
             )
@@ -328,46 +327,44 @@ object CaptionVideoExportEngine {
      * the entire timeline and exact fidelity to the preview card styling.
      */
     private class CaptionCanvasFrameRenderer(
-        context: Context,
         private val timeline: CaptionTimeline,
         private val styleSettings: CaptionStyleSettings,
+        selectedFont: ImportedCaptionFont?,
         private val width: Int,
         private val height: Int
     ) {
         private val scale = width.toFloat() / REF_STAGE_WIDTH
-        private val boldTypeface: Typeface = runCatching {
-            val base = ResourcesCompat.getFont(context, R.font.inter)
-            if (base != null) Typeface.create(base, Typeface.BOLD)
-            else Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-        }.getOrElse { Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD) }
+        private val allCaptionText: String = timeline.sentences.joinToString(" ") { it.text }
+        private val resolvedFont: ResolvedCaptionFont = CaptionFontManager.resolveCaptionFont(
+            selectedFont = selectedFont,
+            sampleText = allCaptionText
+        )
+        private val captionTypeface: Typeface = resolvedFont.typeface
 
         private val measurePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = boldTypeface
+            typeface = captionTypeface
             isSubpixelText = true
         }
         private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = boldTypeface
+            typeface = captionTypeface
             style = Paint.Style.FILL
             isSubpixelText = true
         }
         private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = boldTypeface
+            typeface = captionTypeface
             style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
             isSubpixelText = true
         }
         private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = boldTypeface
+            typeface = captionTypeface
             style = Paint.Style.FILL
             isSubpixelText = true
         }
         private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = boldTypeface
+            typeface = captionTypeface
             style = Paint.Style.FILL
-            isSubpixelText = true
-        }
-        private val emojiPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             isSubpixelText = true
         }
         private val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -393,7 +390,6 @@ object CaptionVideoExportEngine {
             styleSettings.highlightRadiusPercent.coerceIn(0, 100) * 0.28f * scale
         }
         private val wordGapPx = 6f * scale
-        private val emojiGapPx = if (isSentenceMode) 3f * scale else 6f * scale
         private val strokeWidthPx = if (styleSettings.strokeEnabled && styleSettings.strokeWidth > 0) {
             styleSettings.strokeWidth * 0.42f * scale
         } else {
@@ -401,7 +397,6 @@ object CaptionVideoExportEngine {
         }
         private val outerSafePadH = if (styleSettings.highlightEnabled) padH + 10f * scale else 12f * scale
         private val uniformFontSizePx: Float = computeUniformFontSizePx()
-        private val emojiFontSizePx: Float = uniformFontSizePx * 0.92f
         private val highlightRect = RectF()
 
         init {
@@ -410,7 +405,6 @@ object CaptionVideoExportEngine {
             strokePaint.strokeWidth = strokeWidthPx * 2f
             shadowPaint.textSize = uniformFontSizePx
             glowPaint.textSize = uniformFontSizePx
-            emojiPaint.textSize = emojiFontSizePx
 
             if (styleSettings.shadowEnabled) {
                 val baseColor = styleSettings.shadowColorArgb.toInt()
@@ -440,21 +434,12 @@ object CaptionVideoExportEngine {
                 for (sentence in timeline.sentences) {
                     if (sentence.words.isEmpty()) continue
                     val wordGaps = (sentence.words.size - 1).coerceAtLeast(0) * wordGapPx
-                    val emojiGaps = if (styleSettings.emojiEnabled) {
-                        sentence.words.count { it.emoji != null } * emojiGapPx
-                    } else {
-                        0f
-                    }
-                    val target = (availableWidth - wordGaps - emojiGaps - strokeReserve).coerceAtLeast(60f)
+                    val target = (availableWidth - wordGaps - strokeReserve).coerceAtLeast(60f)
                     while (minPx > floorPx) {
                         measurePaint.textSize = minPx
-                        emojiPaint.textSize = minPx * 0.92f
                         var totalW = 0f
                         for (w in sentence.words) {
                             totalW += measurePaint.measureText(w.text)
-                            if (styleSettings.emojiEnabled && w.emoji != null) {
-                                totalW += emojiPaint.measureText(w.emoji)
-                            }
                         }
                         if (totalW <= target) break
                         minPx -= 0.75f * scale
@@ -464,19 +449,12 @@ object CaptionVideoExportEngine {
             } else {
                 var minPx = 28f * scale
                 val floorPx = 10f * scale
+                val target = (availableWidth - strokeReserve).coerceAtLeast(60f)
                 for (sentence in timeline.sentences) {
                     for (word in sentence.words) {
-                        val showEmoji = styleSettings.emojiEnabled && word.emoji != null
-                        val reserve = (if (showEmoji) emojiGapPx else 0f) + strokeReserve
-                        val target = (availableWidth - reserve).coerceAtLeast(60f)
                         while (minPx > floorPx) {
                             measurePaint.textSize = minPx
-                            emojiPaint.textSize = minPx * 0.92f
-                            var totalW = measurePaint.measureText(word.text)
-                            if (showEmoji && word.emoji != null) {
-                                totalW += emojiPaint.measureText(word.emoji)
-                            }
-                            if (totalW <= target) break
+                            if (measurePaint.measureText(word.text) <= target) break
                             minPx -= 0.75f * scale
                         }
                     }
@@ -506,23 +484,13 @@ object CaptionVideoExportEngine {
             val boxBottom = baselineY + fm.descent
 
             val wordWidths = FloatArray(wordsToDraw.size)
-            val emojiWidths = FloatArray(wordsToDraw.size)
             var totalRowWidth = 0f
 
             for (i in wordsToDraw.indices) {
                 val w = wordsToDraw[i]
                 val ww = fillPaint.measureText(w.text)
                 wordWidths[i] = ww
-                val ew = if (styleSettings.emojiEnabled && w.emoji != null) {
-                    emojiPaint.measureText(w.emoji)
-                } else {
-                    0f
-                }
-                emojiWidths[i] = ew
                 totalRowWidth += ww
-                if (ew > 0f) {
-                    totalRowWidth += emojiGapPx + ew
-                }
                 if (i < wordsToDraw.lastIndex) {
                     totalRowWidth += wordGapPx
                 }
@@ -533,7 +501,6 @@ object CaptionVideoExportEngine {
             for (i in wordsToDraw.indices) {
                 val w = wordsToDraw[i]
                 val ww = wordWidths[i]
-                val ew = emojiWidths[i]
                 val isHighlighted = styleSettings.highlightEnabled &&
                     (!isSentenceMode || w.wordIndex == frame.activeWordIndex)
 
@@ -598,11 +565,6 @@ object CaptionVideoExportEngine {
                 canvas.drawText(w.text, cursorX, baselineY, fillPaint)
 
                 cursorX += ww
-                if (ew > 0f && w.emoji != null) {
-                    cursorX += emojiGapPx
-                    canvas.drawText(w.emoji, cursorX, baselineY, emojiPaint)
-                    cursorX += ew
-                }
                 if (i < wordsToDraw.lastIndex) {
                     cursorX += wordGapPx
                 }

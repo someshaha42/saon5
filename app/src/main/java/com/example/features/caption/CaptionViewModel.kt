@@ -26,6 +26,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 class CaptionViewModel(application: Application) : AndroidViewModel(application) {
     private val modelManager = WhisperModelManager(application.applicationContext)
+    private val fontManager = CaptionFontManager(application.applicationContext)
     private val engine = WhisperCaptionEngine(application.applicationContext, modelManager)
 
     private val _uiState = MutableStateFlow(
@@ -56,6 +57,78 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
     init {
         refreshModelState()
         loadStyleSettings()
+        loadImportedFonts()
+    }
+
+    private fun loadImportedFonts() {
+        viewModelScope.launch {
+            val fonts = withContext(Dispatchers.IO) { fontManager.loadFonts() }
+            _uiState.update { st ->
+                val validSelectedId = st.styleSettings.selectedFontId?.takeIf { id ->
+                    fonts.any { it.id == id }
+                }
+                st.copy(
+                    importedFonts = fonts,
+                    styleSettings = if (validSelectedId != st.styleSettings.selectedFontId) {
+                        st.styleSettings.copy(selectedFontId = validSelectedId)
+                    } else {
+                        st.styleSettings
+                    }
+                )
+            }
+        }
+    }
+
+    fun importFont(uri: Uri) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { fontManager.importFont(uri) }
+            result.fold(
+                onSuccess = { imported ->
+                    val updatedList = withContext(Dispatchers.IO) { fontManager.loadFonts() }
+                    val updatedStyle = _uiState.value.styleSettings.copy(selectedFontId = imported.id)
+                    _uiState.update {
+                        it.copy(
+                            importedFonts = updatedList,
+                            styleSettings = updatedStyle,
+                            statusMessage = "Font imported: ${imported.displayName}"
+                        )
+                    }
+                    persistStyleSettings(updatedStyle)
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(statusMessage = err.message ?: "Could not import font file.")
+                    }
+                }
+            )
+        }
+    }
+
+    fun selectFont(fontId: String?) {
+        val updated = _uiState.value.styleSettings.copy(selectedFontId = fontId)
+        _uiState.update { it.copy(styleSettings = updated) }
+        persistStyleSettings(updated)
+    }
+
+    fun deleteFont(fontId: String) {
+        viewModelScope.launch {
+            val remaining = withContext(Dispatchers.IO) { fontManager.deleteFont(fontId) }
+            val currentStyle = _uiState.value.styleSettings
+            val updatedStyle = if (currentStyle.selectedFontId == fontId) {
+                currentStyle.copy(selectedFontId = null)
+            } else {
+                currentStyle
+            }
+            _uiState.update {
+                it.copy(
+                    importedFonts = remaining,
+                    styleSettings = updatedStyle
+                )
+            }
+            if (updatedStyle != currentStyle) {
+                persistStyleSettings(updatedStyle)
+            }
+        }
     }
 
     private fun loadStyleSettings() {
@@ -292,7 +365,7 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
     fun saveSrtToUri(destinationUri: Uri) {
         val state = _uiState.value
         val result = (state.processingState as? CaptionProcessingState.Success)?.result ?: return
-        val srtOutput = SrtFormatter.formatSrt(result.segments, includeEmojis = state.styleSettings.emojiEnabled)
+        val srtOutput = SrtFormatter.formatSrt(result.segments)
         if (srtOutput.isBlank()) {
             _uiState.update { it.copy(statusMessage = "No subtitle cues to export.") }
             return
@@ -320,7 +393,7 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
     fun copySrtToClipboard() {
         val state = _uiState.value
         val result = (state.processingState as? CaptionProcessingState.Success)?.result ?: return
-        val srtOutput = SrtFormatter.formatSrt(result.segments, includeEmojis = state.styleSettings.emojiEnabled)
+        val srtOutput = SrtFormatter.formatSrt(result.segments)
         if (srtOutput.isBlank()) return
         val clipboard = getApplication<Application>()
             .getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
@@ -335,16 +408,13 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
             val success = st.processingState as? CaptionProcessingState.Success ?: return@update st
             val updatedRaw = success.result.segments.map { seg ->
                 if (seg.index == segmentIndex) {
-                    seg.copy(
-                        text = cleaned,
-                        wordEmojis = CaptionTextProcessor.detectWordEmojisForText(cleaned)
-                    )
+                    seg.copy(text = cleaned)
                 } else {
                     seg
                 }
             }
             val normalized = SrtFormatter.normalizeSegments(updatedRaw)
-            val updatedSrt = SrtFormatter.formatSrt(normalized, includeEmojis = false)
+            val updatedSrt = SrtFormatter.formatSrt(normalized)
             st.copy(
                 processingState = CaptionProcessingState.Success(
                     success.result.copy(
@@ -376,12 +446,16 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
                     )
                 )
             }
+            val selectedFont = state.styleSettings.selectedFontId?.let { id ->
+                state.importedFonts.firstOrNull { it.id == id }
+            }
             val finalState = try {
                 CaptionVideoExportEngine.exportToGallery(
                     context = getApplication<Application>().applicationContext,
                     segments = result.segments,
                     isSample = result.isSample,
                     styleSettings = state.styleSettings,
+                    selectedFont = selectedFont,
                     config = state.videoExportConfig,
                     sourceName = result.sourceName,
                     onProgress = { running ->

@@ -46,29 +46,15 @@ object SrtFormatter {
                 startMs = startMs,
                 endMs = endMs,
                 text = cleanedText,
-                noSpeechProb = seg.noSpeechProb,
-                wordEmojis = seg.wordEmojis
+                noSpeechProb = seg.noSpeechProb
             )
         }
         return normalized
     }
 
     /**
-     * Renders a segment's text with optional inline emojis attached directly to matching words.
-     */
-    fun renderSegmentText(seg: CaptionSegment, includeEmojis: Boolean): String {
-        val cleaned = seg.text.replace(Regex("\\s+"), " ").trim()
-        if (!includeEmojis || seg.wordEmojis.isEmpty() || cleaned.isEmpty()) return cleaned
-        val words = cleaned.split(' ')
-        return words.mapIndexed { idx, word ->
-            val emoji = seg.wordEmojis[idx]
-            if (emoji != null) "$word $emoji" else word
-        }.joinToString(" ")
-    }
-
-    /**
      * Soft-wraps long single-line subtitles into balanced lines (up to ~42 chars per line)
-     * without altering any words or punctuation.
+     * without altering any words.
      */
     fun wrapCaptionText(text: String, maxCharsPerLine: Int = MAX_CHARS_PER_LINE): String {
         val cleaned = text.replace(Regex("\\s+"), " ").trim()
@@ -98,7 +84,7 @@ object SrtFormatter {
     /**
      * Generates a complete UTF-8 SubRip (.srt) document from timestamped segments.
      */
-    fun formatSrt(segments: List<CaptionSegment>, includeEmojis: Boolean = false): String {
+    fun formatSrt(segments: List<CaptionSegment>): String {
         val normalized = normalizeSegments(segments)
         if (normalized.isEmpty()) return ""
 
@@ -109,7 +95,7 @@ object SrtFormatter {
                 .append(" --> ")
                 .append(formatTimestampMs(seg.endMs))
                 .append('\n')
-            sb.append(wrapCaptionText(renderSegmentText(seg, includeEmojis)))
+            sb.append(wrapCaptionText(seg.text))
                 .append("\n\n")
         }
         return sb.toString()
