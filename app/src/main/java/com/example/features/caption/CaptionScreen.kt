@@ -667,7 +667,7 @@ private fun WhisperOnnxModelsCard(
                 )
             }
 
-            // Compact status rows for English, Hindi, Bengali with optional direct slot import
+            // Compact status rows for English & Hindi (Hinglish) with optional direct slot import
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 CaptionLanguage.entries.forEach { lang ->
                     val isSelected = lang == selectedLanguage

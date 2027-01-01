@@ -805,7 +805,7 @@ object CaptionVideoExportEngine {
                 }
 
                 val overrideFill = if (wordAnim.useHighlightColor) highlightColor else null
-                val hasPartialReveal = wordAnim.revealFraction < 0.999f
+                val hasPartialReveal = wordAnim.revealFraction < 0.99f
 
                 // Karaoke dim base layer
                 if (hasPartialReveal && wordAnim.unrevealedAlpha > 0.01f) {
@@ -833,12 +833,13 @@ object CaptionVideoExportEngine {
                 if (hasPartialReveal) {
                     val rightClip = wx + ww * wordAnim.revealFraction.coerceIn(0f, 1f)
                     if (rightClip > wx + 0.5f) {
+                        val bleed = maxOf(shadowBlurPx, glowBlurPx, strokeWidthPx * 2f) + 28f * dpScale
                         canvas.save()
                         canvas.clipRect(
-                            wx - 6f * dpScale,
-                            boxTop - textHeight * 0.5f,
+                            wx - bleed,
+                            boxTop - bleed,
                             rightClip,
-                            boxBottom + textHeight * 0.5f
+                            boxBottom + bleed
                         )
                         drawStyledWord(
                             canvas = canvas,

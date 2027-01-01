@@ -22,16 +22,12 @@ import kotlin.math.min
 /**
  * Pure Kotlin + ONNX Runtime CPU Whisper Small inference engine supporting:
  * - English (`whisper-small.en`, `vocab=51864`)
- * - Hindi (`whisper-hindi-small-ONNX`, `vocab=51865`)
- * - Bengali (`BanglaASR`, `vocab=51865`)
+ * - Hindi (`altslate/whisper-small-hinglish`, `vocab=51865`, merged KV-cache decoder)
  *
  * Tuned for responsive Android CPU execution:
  * - Uses `allow_spinning = 0` + `SEQUENTIAL` execution to prevent big.LITTLE OpenMP stalls.
  * - Uses `ALL_OPT` -> `BASIC_OPT` fallback and adaptive CPU Arena / memory pattern optimization.
- * - Defaults to `no_timestamps` mode matching the official `generation_config.json` of
- *   `BanglaASR` (`return_timestamps: false`) and `whisper-small.en` (`forced_decoder_ids: [[1, 50362]]`).
- * - Uses shorter audio windows (`12s` EN/HI, `10s` BN) for non-KV-cache decoders to cut O(T^2)
- *   decoder runtime dramatically and produce crisp subtitle timestamps automatically.
+ * - Supports both standard and merged KV-cache decoders (`decoder_model_merged_quantized.onnx`).
  * - Supports live per-token progress reporting and instant `RunOptions.setTerminate(true)` cancel.
  */
 class WhisperOnnxEngine(private val context: Context) {
@@ -139,10 +135,10 @@ class WhisperOnnxEngine(private val context: Context) {
             val inputIdsIsInt32 = (decSession.inputInfo[decIdsName]?.info as? TensorInfo)?.type == OnnxJavaType.INT32
 
             // Shorter windows dramatically speed up non-KV-cache O(T^2) decoders and give natural cue timing.
-            val chunkSamplesLimit = when {
-                useKvCache -> WhisperLogMelExtractor.CHUNK_SAMPLES // 30s
-                language == CaptionLanguage.BENGALI -> 10 * WhisperLogMelExtractor.SAMPLE_RATE // 10s
-                else -> 12 * WhisperLogMelExtractor.SAMPLE_RATE // 12s
+            val chunkSamplesLimit = if (useKvCache) {
+                WhisperLogMelExtractor.CHUNK_SAMPLES // 30s (fast with merged KV-cache)
+            } else {
+                12 * WhisperLogMelExtractor.SAMPLE_RATE // 12s
             }
 
             val totalSamples = decoded.samples.size
@@ -354,8 +350,7 @@ class WhisperOnnxEngine(private val context: Context) {
         // Account for UTF-8 byte-level BPE expansion on Devanagari (Hindi) and Bengali scripts.
         val tokensPerSec = when (language) {
             CaptionLanguage.ENGLISH -> 4.5f
-            CaptionLanguage.HINDI -> 10.0f
-            CaptionLanguage.BENGALI -> 15.0f
+            CaptionLanguage.HINDI -> 5.5f // Romanized Hinglish uses Latin tokens
         }
         val cap = if (useKvCache) MAX_NEW_TOKENS_KV else MAX_NEW_TOKENS_NO_KV
         return (sec * tokensPerSec + 12f).toInt().coerceIn(24, cap)
@@ -382,7 +377,7 @@ class WhisperOnnxEngine(private val context: Context) {
             return existingEnc to existingDec
         }
 
-        // Release previous language sessions first to keep peak RAM safe (esp. BanglaASR fp32).
+        // Release previous language sessions first to keep peak RAM safe.
         releaseModel()
 
         val totalModelBytes = encoderFile.length() + decoderFile.length()
@@ -483,7 +478,7 @@ class WhisperOnnxEngine(private val context: Context) {
         maxNewTokens: Int,
         onTokenStep: (Int, Int) -> Unit
     ): List<Int> {
-        // Default to no_timestamps matching BanglaASR & whisper-small.en official generation_config.json.
+        // Default to no_timestamps matching whisper-small.en & whisper-small-hinglish.
         val prompt = tokenizer.buildPrompt(useTimestamps = false)
         val seq = mutableListOf<Long>()
         prompt.forEach { seq.add(it) }

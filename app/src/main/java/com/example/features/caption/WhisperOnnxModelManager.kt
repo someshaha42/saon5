@@ -16,16 +16,18 @@ import java.util.zip.ZipInputStream
 import kotlin.math.roundToInt
 
 /**
- * Manages the 3 user-imported ONNX Whisper Small models (6 files total:
- * English, Hindi, Bengali — each with Encoder + Decoder) in app-private storage.
+ * Manages the 2 user-imported ONNX Whisper Small models (4 files total:
+ * English `whisper-small.en` and Hindi `whisper-small-hinglish` — each with Encoder + Decoder)
+ * in app-private storage.
  *
  * Design guarantees:
  * - Zero SHA-256, exact filename, exact byte-size, or extension rejections.
  * - Streams directly into `filesDir/whisper_onnx/` (never `cacheDir`) with a 1 MB buffer
- *   so 1.78 GB+ combined ZIP archives import reliably on Android.
- * - Uses streaming `OnnxGraphInspector.inspect(file)` (<2 MB RAM even on 774 MB fp32 decoders)
- *   to detect Encoder vs Decoder, English (`vocab=51864`) vs Multilingual (`vocab=51865`),
- *   and quantized vs fp32 weights, combined with folder/path hints and sibling pairing.
+ *   so large combined ZIP archives import reliably on Android.
+ * - Uses streaming `OnnxGraphInspector.inspect(file)` (<2 MB RAM even on large decoders)
+ *   to detect Encoder vs Decoder, English (`vocab=51864`) vs Multilingual Hinglish (`vocab=51865`),
+ *   merged KV-cache decoders (`use_cache_branch` / `past_key_values`), and quantized vs fp32 weights,
+ *   combined with folder/path hints and sibling pairing.
  */
 class WhisperOnnxModelManager(private val context: Context) {
 
@@ -213,8 +215,8 @@ class WhisperOnnxModelManager(private val context: Context) {
     }
 
     /**
-     * Streams a combined ZIP archive containing any subset or all 3 Whisper ONNX models
-     * (English, Hindi, Bengali — Encoder + Decoder), auto-classifying each ONNX graph
+     * Streams a combined ZIP archive containing any subset or both Whisper ONNX models
+     * (English & Hindi/Hinglish — Encoder + Decoder), auto-classifying each ONNX graph
      * regardless of filename, extension, or nested folder layout.
      */
     fun importFromZipUri(
@@ -305,7 +307,8 @@ class WhisperOnnxModelManager(private val context: Context) {
                                 summary = summary,
                                 part = detectPart(summary, entryName),
                                 vocabSize = extractDecoderVocabSize(summary),
-                                isQuantized = detectQuantized(summary)
+                                isQuantized = detectQuantized(summary),
+                                hasKvCache = detectKvCache(summary)
                             )
                         )
                     } else {
@@ -326,7 +329,7 @@ class WhisperOnnxModelManager(private val context: Context) {
                 )
             }
 
-            onProgress(94, "Matching models to English, Hindi & Bengali…")
+            onProgress(94, "Matching models to English & Hindi (Hinglish)…")
             val assignments = assignCandidates(candidates)
 
             if (assignments.isEmpty()) {
@@ -421,7 +424,8 @@ class WhisperOnnxModelManager(private val context: Context) {
         val summary: OnnxGraphInspector.OnnxGraphSummary,
         val part: WhisperOnnxPart?,
         val vocabSize: Long?,
-        val isQuantized: Boolean
+        val isQuantized: Boolean,
+        val hasKvCache: Boolean
     )
 
     private fun detectPart(summary: OnnxGraphInspector.OnnxGraphSummary, entryPath: String): WhisperOnnxPart? {
@@ -476,17 +480,24 @@ class WhisperOnnxModelManager(private val context: Context) {
         }
     }
 
+    private fun detectKvCache(summary: OnnxGraphInspector.OnnxGraphSummary): Boolean {
+        return summary.runtimeInputs.any { inp ->
+            val n = inp.name.lowercase(Locale.US)
+            n.contains("use_cache_branch") || n.contains("past_key_values")
+        } || summary.outputs.any { out ->
+            out.name.lowercase(Locale.US).contains("present.")
+        }
+    }
+
     private fun detectPathLanguageHint(entryPath: String): CaptionLanguage? {
         val norm = entryPath.lowercase(Locale.US)
         val hasHindi = HINDI_PATH_REGEX.containsMatchIn(norm)
-        val hasBengali = BENGALI_PATH_REGEX.containsMatchIn(norm)
         val hasEnglish = ENGLISH_PATH_REGEX.containsMatchIn(norm)
 
-        val matchCount = listOf(hasHindi, hasBengali, hasEnglish).count { it }
+        val matchCount = listOf(hasHindi, hasEnglish).count { it }
         if (matchCount != 1) return null
         return when {
             hasHindi -> CaptionLanguage.HINDI
-            hasBengali -> CaptionLanguage.BENGALI
             hasEnglish -> CaptionLanguage.ENGLISH
             else -> null
         }
@@ -550,11 +561,9 @@ class WhisperOnnxModelManager(private val context: Context) {
                     }
                 }
 
-                // Architecture/quantization tie-breakers matching the 3 specified models
-                val isLargeFp32 = !c.isQuantized && (
-                    (part == WhisperOnnxPart.ENCODER && c.sizeBytes > 200L * 1024L * 1024L) ||
-                        (part == WhisperOnnxPart.DECODER && c.sizeBytes > 500L * 1024L * 1024L)
-                    )
+                // Architecture/quantization tie-breakers matching English (whisper-small.en)
+                // and Hindi (altslate/whisper-small-hinglish merged KV-cache decoder)
+                val isMergedKvDecoder = c.hasKvCache && part == WhisperOnnxPart.DECODER
                 val isMediumQuantizedDecoder = c.isQuantized &&
                     part == WhisperOnnxPart.DECODER &&
                     c.sizeBytes > 215L * 1024L * 1024L
@@ -562,8 +571,8 @@ class WhisperOnnxModelManager(private val context: Context) {
                     part == WhisperOnnxPart.DECODER &&
                     c.sizeBytes in 60L * 1024L * 1024L..215L * 1024L * 1024L
 
-                if (isLargeFp32 && lang == CaptionLanguage.BENGALI) score += 50
-                if (isMediumQuantizedDecoder && lang == CaptionLanguage.HINDI) score += 35
+                if (isMergedKvDecoder && lang == CaptionLanguage.HINDI) score += 35
+                if (isMediumQuantizedDecoder && lang == CaptionLanguage.HINDI) score += 20
                 if (isSmallQuantizedDecoder && lang == CaptionLanguage.ENGLISH) score += 20
 
                 scored.add(ScoredMatch(c, lang, part, score))
@@ -601,9 +610,9 @@ class WhisperOnnxModelManager(private val context: Context) {
             if (c in usedCandidates) continue
             val part = c.part ?: continue
             val fallbackLang = when {
-                !c.isQuantized -> listOf(CaptionLanguage.BENGALI, CaptionLanguage.HINDI, CaptionLanguage.ENGLISH)
-                c.vocabSize == 51_864L -> listOf(CaptionLanguage.ENGLISH, CaptionLanguage.HINDI, CaptionLanguage.BENGALI)
-                else -> listOf(CaptionLanguage.HINDI, CaptionLanguage.ENGLISH, CaptionLanguage.BENGALI)
+                c.vocabSize == 51_864L -> listOf(CaptionLanguage.ENGLISH, CaptionLanguage.HINDI)
+                c.vocabSize == 51_865L || c.hasKvCache -> listOf(CaptionLanguage.HINDI, CaptionLanguage.ENGLISH)
+                else -> listOf(CaptionLanguage.ENGLISH, CaptionLanguage.HINDI)
             }.firstOrNull { (it to part) !in assigned }
             if (fallbackLang != null) {
                 assigned[fallbackLang to part] = c
@@ -682,8 +691,7 @@ class WhisperOnnxModelManager(private val context: Context) {
             "py", "sh", "jpg", "jpeg", "png", "webp", "pdf", "srt", "gitattributes", "gitignore"
         )
 
-        private val HINDI_PATH_REGEX = Regex("(^|[/_.\\-\\s])(hindi|hin|vasista|devanagari|hi)([/_.\\-\\s]|$)")
-        private val BENGALI_PATH_REGEX = Regex("(^|[/_.\\-\\s])(bangla|bengali|banglaasr|ben|bn)([/_.\\-\\s]|$)")
+        private val HINDI_PATH_REGEX = Regex("(^|[/_.\\-\\s])(hindi|hinglish|altslate|merged|hin|vasista|devanagari|hi)([/_.\\-\\s]|$)")
         private val ENGLISH_PATH_REGEX = Regex("(^|[/_.\\-\\s])(english|eng|small[._\\-]?en|en)([/_.\\-\\s]|$)")
 
         fun formatSizeMb(bytes: Long): String {

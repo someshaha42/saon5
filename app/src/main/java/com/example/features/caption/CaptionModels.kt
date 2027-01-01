@@ -21,8 +21,7 @@ enum class CaptionLanguage(
     val nativeLabel: String
 ) {
     ENGLISH("en", "English", "English"),
-    HINDI("hi", "Hindi", "हिन्दी"),
-    BENGALI("bn", "Bengali", "বাংলা")
+    HINDI("hi", "Hindi", "Hinglish")
 }
 
 @Serializable

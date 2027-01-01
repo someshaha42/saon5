@@ -142,7 +142,11 @@ fun CaptionGradientConfig.normalizedStops(): List<CaptionGradientStop> {
     }
 }
 
-fun CaptionGradientConfig.toLinearBrush(width: Float, height: Float): Brush {
+fun CaptionGradientConfig.toLinearBrush(
+    width: Float,
+    height: Float,
+    alphaFactor: Float = 1f
+): Brush {
     val safeStops = normalizedStops()
     val w = if (width.isFinite()) width.coerceAtLeast(1f) else 1f
     val h = if (height.isFinite()) height.coerceAtLeast(1f) else 1f
@@ -155,7 +159,11 @@ fun CaptionGradientConfig.toLinearBrush(width: Float, height: Float): Brush {
     val cy = h * 0.5f
     val start = Offset(cx - dx * halfDiag, cy - dy * halfDiag)
     val end = Offset(cx + dx * halfDiag, cy + dy * halfDiag)
-    val colorStops = safeStops.map { it.position to Color(it.colorArgb.toInt()) }.toTypedArray()
+    val safeAlpha = alphaFactor.coerceIn(0f, 1f)
+    val colorStops = safeStops.map { stop ->
+        val c = Color(stop.colorArgb.toInt())
+        stop.position to c.copy(alpha = (c.alpha * safeAlpha).coerceIn(0f, 1f))
+    }.toTypedArray()
     return Brush.linearGradient(
         colorStops = colorStops,
         start = start,

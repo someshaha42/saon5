@@ -494,13 +494,14 @@ private fun SingleRowSentenceRenderer(
     Row(
         modifier = Modifier
             .graphicsLayer {
-                alpha = sentenceAnim.alpha.coerceIn(0f, 1f)
                 scaleX = sentenceAnim.scale
                 scaleY = sentenceAnim.scale
                 translationY = sentenceAnim.offsetYDp * density.density
+                clip = false
             }
             .drawBehind {
-                if (sentenceAnim.hasSlidingBox && styleSettings.highlightEnabled) {
+                val sAlpha = sentenceAnim.alpha.coerceIn(0f, 1f)
+                if (sAlpha > 0.01f && sentenceAnim.hasSlidingBox && styleSettings.highlightEnabled) {
                     val fromRect = wordBounds[sentenceAnim.boxFromWordIndex]
                     val toRect = wordBounds[sentenceAnim.boxToWordIndex]
                     if (toRect != null) {
@@ -518,14 +519,14 @@ private fun SingleRowSentenceRenderer(
                         if (sentenceAnim.boxGlowAlpha > 0.01f) {
                             val glowPad = (2.5f + sentenceAnim.boxGlowAlpha * 5.5f).dp.toPx()
                             drawRoundRect(
-                                color = highlightColor.copy(alpha = sentenceAnim.boxGlowAlpha.coerceIn(0f, 0.7f)),
+                                color = highlightColor.copy(alpha = (sentenceAnim.boxGlowAlpha * sAlpha).coerceIn(0f, 0.7f)),
                                 topLeft = Offset(left - glowPad, top - glowPad),
                                 size = Size((right - left) + glowPad * 2f, (bottom - top) + glowPad * 2f),
                                 cornerRadius = CornerRadius(rPx + glowPad, rPx + glowPad)
                             )
                         }
                         drawRoundRect(
-                            color = highlightColor,
+                            color = highlightColor.copy(alpha = (highlightColor.alpha * sAlpha).coerceIn(0f, 1f)),
                             topLeft = Offset(left, top),
                             size = Size(right - left, bottom - top),
                             cornerRadius = CornerRadius(rPx, rPx)
@@ -538,6 +539,7 @@ private fun SingleRowSentenceRenderer(
     ) {
         sentence.words.forEachIndexed { idx, word ->
             val wordAnim = sentenceAnim.wordStates.getOrNull(idx) ?: CaptionAnimWordState()
+            val combinedAlpha = (sentenceAnim.alpha * wordAnim.alpha).coerceIn(0f, 1f)
             val isWordActive = word.wordIndex == activeWordIndex
             val showStaticWordBox = styleSettings.highlightEnabled &&
                 isWordActive &&
@@ -550,10 +552,10 @@ private fun SingleRowSentenceRenderer(
                         wordBounds[idx] = coords.boundsInParent()
                     }
                     .graphicsLayer {
-                        alpha = wordAnim.alpha.coerceIn(0f, 1f)
                         scaleX = wordAnim.scale
                         scaleY = wordAnim.scale
                         translationY = wordAnim.offsetYDp * density.density
+                        clip = false
                     }
                     .animatedHighlightBackground(
                         visible = showStaticWordBox,
@@ -562,7 +564,7 @@ private fun SingleRowSentenceRenderer(
                         padH = padH,
                         padV = padV,
                         boxScale = wordAnim.highlightBoxScale,
-                        boxAlpha = wordAnim.highlightBoxAlpha,
+                        boxAlpha = (wordAnim.highlightBoxAlpha * sentenceAnim.alpha).coerceIn(0f, 1f),
                         glowAlpha = wordAnim.glowAlpha
                     ),
                 contentAlignment = Alignment.Center
@@ -573,7 +575,8 @@ private fun SingleRowSentenceRenderer(
                     styleSettings = styleSettings,
                     resolvedFont = resolvedFont,
                     wordAnim = wordAnim,
-                    highlightColor = highlightColor
+                    highlightColor = highlightColor,
+                    alphaFactor = combinedAlpha
                 )
             }
         }
@@ -618,13 +621,15 @@ private fun SingleRowWordRenderer(
 
     val showBox = styleSettings.highlightEnabled && !animStyle.usesActiveColorShift
 
+    val combinedAlpha = wordAnim.alpha.coerceIn(0f, 1f)
+
     Box(
         modifier = Modifier
             .graphicsLayer {
-                alpha = wordAnim.alpha.coerceIn(0f, 1f)
                 scaleX = wordAnim.scale
                 scaleY = wordAnim.scale
                 translationY = wordAnim.offsetYDp * density.density
+                clip = false
             }
             .animatedHighlightBackground(
                 visible = showBox,
@@ -644,7 +649,8 @@ private fun SingleRowWordRenderer(
             styleSettings = styleSettings,
             resolvedFont = resolvedFont,
             wordAnim = wordAnim,
-            highlightColor = highlightColor
+            highlightColor = highlightColor,
+            alphaFactor = combinedAlpha
         )
     }
 }
@@ -656,23 +662,42 @@ private fun AnimatedCaptionWordText(
     styleSettings: CaptionStyleSettings,
     resolvedFont: ResolvedCaptionFont,
     wordAnim: CaptionAnimWordState,
-    highlightColor: Color
+    highlightColor: Color,
+    alphaFactor: Float
 ) {
+    val effectiveAlpha = alphaFactor.coerceIn(0f, 1f)
+    if (effectiveAlpha <= 0.01f) {
+        // Reserve layout width/height cleanly while hidden
+        Text(
+            text = text,
+            style = TextStyle(
+                fontFamily = resolvedFont.fontFamily,
+                fontWeight = resolvedFont.fontWeight,
+                fontStyle = resolvedFont.fontStyle,
+                fontSize = fontSize,
+                color = Color.Transparent
+            ),
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Visible
+        )
+        return
+    }
+
     val overrideFillColor = if (wordAnim.useHighlightColor) highlightColor else null
-    val hasPartialReveal = wordAnim.revealFraction < 0.999f
+    val hasPartialReveal = wordAnim.revealFraction < 0.99f
 
     Box(contentAlignment = Alignment.Center) {
         if (hasPartialReveal && wordAnim.unrevealedAlpha > 0.01f) {
-            // Karaoke upcoming/unrevealed base layer
-            Box(modifier = Modifier.graphicsLayer { alpha = wordAnim.unrevealedAlpha }) {
-                StyledCaptionText(
-                    text = text,
-                    fontSize = fontSize,
-                    styleSettings = styleSettings,
-                    resolvedFont = resolvedFont,
-                    overrideFillColor = overrideFillColor
-                )
-            }
+            // Karaoke upcoming/unrevealed base layer — native alpha (no offscreen clip layer)
+            StyledCaptionText(
+                text = text,
+                fontSize = fontSize,
+                styleSettings = styleSettings,
+                resolvedFont = resolvedFont,
+                overrideFillColor = overrideFillColor,
+                alphaFactor = (effectiveAlpha * wordAnim.unrevealedAlpha).coerceIn(0f, 1f)
+            )
         }
 
         if (wordAnim.glowAlpha > 0.05f && wordAnim.useHighlightColor) {
@@ -685,13 +710,14 @@ private fun AnimatedCaptionWordText(
                     fontSize = fontSize,
                     color = Color.Transparent,
                     shadow = Shadow(
-                        color = highlightColor.copy(alpha = wordAnim.glowAlpha.coerceIn(0f, 1f)),
+                        color = highlightColor.copy(alpha = (wordAnim.glowAlpha * effectiveAlpha).coerceIn(0f, 1f)),
                         offset = Offset.Zero,
                         blurRadius = 22f
                     )
                 ),
                 maxLines = 1,
-                softWrap = false
+                softWrap = false,
+                overflow = TextOverflow.Visible
             )
         }
 
@@ -700,7 +726,13 @@ private fun AnimatedCaptionWordText(
                 Modifier.drawWithContent {
                     val rightPx = (size.width * wordAnim.revealFraction.coerceIn(0f, 1f))
                     if (rightPx > 0.5f) {
-                        clipRect(left = -8f, top = -16f, right = rightPx, bottom = size.height + 16f) {
+                        val bleedPx = 96.dp.toPx()
+                        clipRect(
+                            left = -bleedPx,
+                            top = -bleedPx,
+                            right = rightPx,
+                            bottom = size.height + bleedPx
+                        ) {
                             this@drawWithContent.drawContent()
                         }
                     }
@@ -714,7 +746,8 @@ private fun AnimatedCaptionWordText(
                 fontSize = fontSize,
                 styleSettings = styleSettings,
                 resolvedFont = resolvedFont,
-                overrideFillColor = overrideFillColor
+                overrideFillColor = overrideFillColor,
+                alphaFactor = effectiveAlpha
             )
         }
     }
@@ -777,9 +810,11 @@ private fun StyledCaptionText(
     fontSize: TextUnit,
     styleSettings: CaptionStyleSettings,
     resolvedFont: ResolvedCaptionFont,
-    overrideFillColor: Color? = null
+    overrideFillColor: Color? = null,
+    alphaFactor: Float = 1f
 ) {
     val density = LocalDensity.current
+    val safeAlpha = alphaFactor.coerceIn(0f, 1f)
 
     val textWidthPx = with(density) { (text.length.coerceAtLeast(1) * fontSize.toPx() * 0.62f).coerceAtLeast(12f) }
     val textHeightPx = with(density) { (fontSize.toPx() * 1.25f).coerceAtLeast(12f) }
@@ -793,7 +828,8 @@ private fun StyledCaptionText(
         resolvedFont,
         fontSize,
         textWidthPx,
-        textHeightPx
+        textHeightPx,
+        safeAlpha
     ) {
         val base = TextStyle(
             fontFamily = resolvedFont.fontFamily,
@@ -802,12 +838,19 @@ private fun StyledCaptionText(
             fontSize = fontSize
         )
         when {
-            overrideFillColor != null -> base.copy(color = overrideFillColor)
-            !styleSettings.textColorEnabled -> base.copy(color = Color.White)
-            styleSettings.textColorPaintMode == CaptionPaintMode.GRADIENT -> base.copy(
-                brush = styleSettings.textGradient.toLinearBrush(textWidthPx, textHeightPx)
+            overrideFillColor != null -> base.copy(
+                color = overrideFillColor.copy(alpha = (overrideFillColor.alpha * safeAlpha).coerceIn(0f, 1f))
             )
-            else -> base.copy(color = Color(styleSettings.textColorArgb.toInt()))
+            !styleSettings.textColorEnabled -> base.copy(
+                color = Color.White.copy(alpha = safeAlpha)
+            )
+            styleSettings.textColorPaintMode == CaptionPaintMode.GRADIENT -> base.copy(
+                brush = styleSettings.textGradient.toLinearBrush(textWidthPx, textHeightPx, safeAlpha)
+            )
+            else -> {
+                val c = Color(styleSettings.textColorArgb.toInt())
+                base.copy(color = c.copy(alpha = (c.alpha * safeAlpha).coerceIn(0f, 1f)))
+            }
         }
     }
 
@@ -818,14 +861,15 @@ private fun StyledCaptionText(
         styleSettings.shadowBlurRadius,
         styleSettings.shadowOffsetX,
         styleSettings.shadowOffsetY,
-        density
+        density,
+        safeAlpha
     ) {
-        if (!styleSettings.shadowEnabled) {
+        if (!styleSettings.shadowEnabled || safeAlpha <= 0.01f) {
             null
         } else {
             val baseColor = Color(styleSettings.shadowColorArgb.toInt())
             val opacity = styleSettings.shadowOpacityPercent.coerceIn(0, 100) / 100f
-            val shadowColor = baseColor.copy(alpha = (baseColor.alpha * opacity).coerceIn(0f, 1f))
+            val shadowColor = baseColor.copy(alpha = (baseColor.alpha * opacity * safeAlpha).coerceIn(0f, 1f))
             val blurPx = with(density) { (styleSettings.shadowBlurRadius * 0.6f).dp.toPx() }
             val ox = with(density) { (styleSettings.shadowOffsetX * 0.35f).dp.toPx() }
             val oy = with(density) { (styleSettings.shadowOffsetY * 0.35f).dp.toPx() }
@@ -843,14 +887,15 @@ private fun StyledCaptionText(
         styleSettings.shadowColorArgb,
         styleSettings.shadowOpacityPercent,
         styleSettings.shadowBlurRadius,
-        density
+        density,
+        safeAlpha
     ) {
-        if (!styleSettings.shadowEnabled || !styleSettings.shadowOuterGlowEnabled) {
+        if (!styleSettings.shadowEnabled || !styleSettings.shadowOuterGlowEnabled || safeAlpha <= 0.01f) {
             null
         } else {
             val baseColor = Color(styleSettings.shadowColorArgb.toInt())
             val opacity = styleSettings.shadowOpacityPercent.coerceIn(0, 100) / 100f
-            val glowColor = baseColor.copy(alpha = (baseColor.alpha * opacity).coerceIn(0f, 1f))
+            val glowColor = baseColor.copy(alpha = (baseColor.alpha * opacity * safeAlpha).coerceIn(0f, 1f))
             val glowBlurPx = with(density) { (styleSettings.shadowBlurRadius.coerceAtLeast(6) * 1.15f).dp.toPx() }
             Shadow(
                 color = glowColor,
@@ -878,7 +923,8 @@ private fun StyledCaptionText(
                     shadow = outerGlowShadow
                 ),
                 maxLines = 1,
-                softWrap = false
+                softWrap = false,
+                overflow = TextOverflow.Visible
             )
             Text(
                 text = text,
@@ -891,7 +937,8 @@ private fun StyledCaptionText(
                     shadow = outerGlowShadow
                 ),
                 maxLines = 1,
-                softWrap = false
+                softWrap = false,
+                overflow = TextOverflow.Visible
             )
         }
 
@@ -907,18 +954,19 @@ private fun StyledCaptionText(
                     shadow = shadowObject
                 ),
                 maxLines = 1,
-                softWrap = false
+                softWrap = false,
+                overflow = TextOverflow.Visible
             )
         }
 
-        if (strokeWidthPx > 0f) {
+        if (strokeWidthPx > 0f && safeAlpha > 0.01f) {
             val strokeStyle = if (styleSettings.strokePaintMode == CaptionPaintMode.GRADIENT) {
                 TextStyle(
                     fontFamily = resolvedFont.fontFamily,
                     fontWeight = resolvedFont.fontWeight,
                     fontStyle = resolvedFont.fontStyle,
                     fontSize = fontSize,
-                    brush = styleSettings.strokeGradient.toLinearBrush(textWidthPx, textHeightPx),
+                    brush = styleSettings.strokeGradient.toLinearBrush(textWidthPx, textHeightPx, safeAlpha),
                     drawStyle = Stroke(
                         width = strokeWidthPx * 2f,
                         cap = StrokeCap.Round,
@@ -926,12 +974,13 @@ private fun StyledCaptionText(
                     )
                 )
             } else {
+                val baseStroke = Color(styleSettings.strokeColorArgb.toInt())
                 TextStyle(
                     fontFamily = resolvedFont.fontFamily,
                     fontWeight = resolvedFont.fontWeight,
                     fontStyle = resolvedFont.fontStyle,
                     fontSize = fontSize,
-                    color = Color(styleSettings.strokeColorArgb.toInt()),
+                    color = baseStroke.copy(alpha = (baseStroke.alpha * safeAlpha).coerceIn(0f, 1f)),
                     drawStyle = Stroke(
                         width = strokeWidthPx * 2f,
                         cap = StrokeCap.Round,
@@ -943,7 +992,8 @@ private fun StyledCaptionText(
                 text = text,
                 style = strokeStyle,
                 maxLines = 1,
-                softWrap = false
+                softWrap = false,
+                overflow = TextOverflow.Visible
             )
         }
 
@@ -951,7 +1001,8 @@ private fun StyledCaptionText(
             text = text,
             style = fillStyle,
             maxLines = 1,
-            softWrap = false
+            softWrap = false,
+            overflow = TextOverflow.Visible
         )
     }
 }

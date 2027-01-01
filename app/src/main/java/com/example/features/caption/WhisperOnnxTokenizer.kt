@@ -11,8 +11,8 @@ import java.nio.ByteOrder
  * Pure Kotlin Whisper byte-level BPE decoder backed by compact pre-decoded binary vocab tables
  * (`assets/whisper_tokenizer/whisper_multilingual.vocab.bin` and `whisper_en.vocab.bin`).
  *
- * Joining raw token bytes BEFORE UTF-8 decoding ensures multi-byte Devanagari (Hindi) and
- * Bengali (Bangla) characters reconstruct cleanly without mojibake.
+ * Joining raw token bytes BEFORE UTF-8 decoding ensures multi-byte UTF-8 characters
+ * reconstruct cleanly without mojibake.
  */
 class WhisperOnnxTokenizer(
     val language: CaptionLanguage,
@@ -87,27 +87,13 @@ class WhisperOnnxTokenizer(
                     val bytes = cachedMultilingual ?: loadBinaryVocab(context, MULTILINGUAL_ASSET).also {
                         cachedMultilingual = it
                     }
+                    // altslate/whisper-small-hinglish outputs Romanized Hinglish using <|en|> (50259)
                     WhisperOnnxTokenizer(
                         language = CaptionLanguage.HINDI,
                         tokenBytes = bytes,
                         sotTokenId = 50258,
                         eosTokenId = 50257,
-                        langTokenId = 50276,
-                        transcribeTokenId = 50359,
-                        noTimestampsTokenId = 50363,
-                        timestampBeginTokenId = 50364
-                    )
-                }
-                CaptionLanguage.BENGALI -> {
-                    val bytes = cachedMultilingual ?: loadBinaryVocab(context, MULTILINGUAL_ASSET).also {
-                        cachedMultilingual = it
-                    }
-                    WhisperOnnxTokenizer(
-                        language = CaptionLanguage.BENGALI,
-                        tokenBytes = bytes,
-                        sotTokenId = 50258,
-                        eosTokenId = 50257,
-                        langTokenId = 50302,
+                        langTokenId = 50259,
                         transcribeTokenId = 50359,
                         noTimestampsTokenId = 50363,
                         timestampBeginTokenId = 50364

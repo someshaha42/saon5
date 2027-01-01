@@ -86,13 +86,12 @@
     <string name="caption_model_section_title">ONNX Whisper Models</string>
     <string name="caption_import_model">Import Models ZIP</string>
     <string name="caption_replace_model">Re-import ZIP</string>
-    <string name="caption_model_missing_title">Import 3-language model ZIP</string>
-    <string name="caption_model_missing_body">Select your ZIP containing English, Hindi &amp; Bengali Whisper ONNX Encoder/Decoder files. Any filename or folder layout works.</string>
-    <string name="caption_model_ready_badge">%1$d/3 Ready</string>
+    <string name="caption_model_missing_title">Import 2-language model ZIP</string>
+    <string name="caption_model_missing_body">Select your ZIP containing English (whisper-small.en) &amp; Hindi (whisper-small-hinglish) ONNX Encoder/Decoder files. Any filename or folder layout works.</string>
+    <string name="caption_model_ready_badge">%1$d/2 Ready</string>
     <string name="caption_language_label">Language</string>
     <string name="caption_language_english">English</string>
     <string name="caption_language_hindi">Hindi</string>
-    <string name="caption_language_bengali">Bengali</string>
     <string name="caption_slot_encoder">Enc</string>
     <string name="caption_slot_decoder">Dec</string>
     <string name="caption_layer_section_title">Selected Layer</string>
