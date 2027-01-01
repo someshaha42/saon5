@@ -112,7 +112,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
 
-enum class AppRoute { HOME, EDITOR, SETTINGS, CAPTION, REMOVER, ERASER, AUDIO }
+enum class AppRoute { HOME, EDITOR, SETTINGS, CAPTION, REMOVER, ERASER, AUDIO, UPSCALE }
 enum class SortOrder(val label: String) {
     DATE_MODIFIED("Date Modified"),
     NAME_AZ("Name (A-Z)"),
@@ -559,6 +559,30 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun closeAudio() {
         val target = if (audioReturnRoute == AppRoute.EDITOR && _uiState.value.activeProjectId != null) {
+            AppRoute.EDITOR
+        } else {
+            AppRoute.HOME
+        }
+        _uiState.update { it.copy(route = target) }
+    }
+
+    private var upscaleReturnRoute: AppRoute = AppRoute.HOME
+    private val _upscaleFromEditor = MutableStateFlow(false)
+    val upscaleFromEditor: StateFlow<Boolean> = _upscaleFromEditor.asStateFlow()
+
+    fun openUpscale() {
+        stopPlayback()
+        val current = _uiState.value.route
+        if (current != AppRoute.UPSCALE) {
+            val fromEditor = current == AppRoute.EDITOR && _uiState.value.activeProjectId != null
+            upscaleReturnRoute = if (fromEditor) AppRoute.EDITOR else AppRoute.HOME
+            _upscaleFromEditor.value = fromEditor
+        }
+        _uiState.update { it.copy(route = AppRoute.UPSCALE) }
+    }
+
+    fun closeUpscale() {
+        val target = if (upscaleReturnRoute == AppRoute.EDITOR && _uiState.value.activeProjectId != null) {
             AppRoute.EDITOR
         } else {
             AppRoute.HOME

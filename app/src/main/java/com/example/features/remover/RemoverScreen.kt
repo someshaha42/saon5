@@ -94,6 +94,7 @@ fun RemoverScreen(
     onSelectCaptionTab: () -> Unit,
     onSelectEraserTab: () -> Unit = {},
     onSelectAudioTab: () -> Unit = {},
+    onSelectUpscaleTab: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -698,7 +699,8 @@ fun RemoverScreen(
                 onSelectCaption = onSelectCaptionTab,
                 onSelectRemover = {},
                 onSelectEraser = onSelectEraserTab,
-                onSelectAudio = onSelectAudioTab
+                onSelectAudio = onSelectAudioTab,
+                onSelectUpscale = onSelectUpscaleTab
             )
         }
     }

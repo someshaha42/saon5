@@ -226,4 +226,13 @@ object AppIcons {
         val exportedCheck: ImageVector = Icons.Rounded.CheckCircle
         val audioFile: ImageVector = Icons.Rounded.AudioFile
     }
+
+    object Upscale {
+        val tab: ImageVector = Icons.Rounded.AutoAwesome
+        val photo: ImageVector = Icons.Rounded.PhotoLibrary
+        val importModel: ImageVector = Icons.Rounded.FolderOpen
+        val start: ImageVector = Icons.Rounded.AutoAwesome
+        val save: ImageVector = Icons.Rounded.Save
+        val savedCheck: ImageVector = Icons.Rounded.CheckCircle
+    }
 }

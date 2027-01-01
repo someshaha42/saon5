@@ -34,10 +34,10 @@ import com.example.ui.icons.AppIcons
 import com.example.ui.theme.InterFont
 import com.example.ui.theme.LocalS5Palette
 
-enum class PrimaryTab { HOME, CAPTION, REMOVER, ERASER, AUDIO }
+enum class PrimaryTab { HOME, CAPTION, REMOVER, ERASER, AUDIO, UPSCALE }
 
 /**
- * Clean 5-tab bottom navigation bar shared by Home, Caption, Remover, Eraser, and Audio screens.
+ * Clean 6-tab bottom navigation bar shared by Home, Caption, Remover, Eraser, Audio, and Upscale screens.
  * Matches S5 Editor's crisp flat bar aesthetic and guarantees 48.dp+ touch targets.
  */
 @Composable
@@ -48,6 +48,7 @@ fun PrimaryBottomTabBar(
     onSelectRemover: () -> Unit = {},
     onSelectEraser: () -> Unit = {},
     onSelectAudio: () -> Unit = {},
+    onSelectUpscale: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val palette = LocalS5Palette.current
@@ -110,6 +111,14 @@ fun PrimaryBottomTabBar(
                 onClick = onSelectAudio,
                 modifier = Modifier.weight(1f)
             )
+            PrimaryTabItem(
+                icon = AppIcons.Upscale.tab,
+                label = stringResource(R.string.nav_upscale),
+                selected = activeTab == PrimaryTab.UPSCALE,
+                testTag = "nav_tab_upscale",
+                onClick = onSelectUpscale,
+                modifier = Modifier.weight(1f)
+            )
         }
     }
 }
@@ -142,9 +151,9 @@ private fun PrimaryTabItem(
     ) {
         Column(
             modifier = Modifier
-                .clip(RoundedCornerShape(16.dp))
+                .clip(RoundedCornerShape(14.dp))
                 .background(pillBg)
-                .padding(horizontal = 8.dp, vertical = 5.dp),
+                .padding(horizontal = 4.dp, vertical = 5.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
@@ -152,7 +161,7 @@ private fun PrimaryTabItem(
                 imageVector = icon,
                 contentDescription = label,
                 tint = fg,
-                modifier = Modifier.size(19.dp)
+                modifier = Modifier.size(18.dp)
             )
             Spacer(Modifier.height(2.dp))
             Text(
@@ -160,8 +169,9 @@ private fun PrimaryTabItem(
                 color = fg,
                 fontFamily = InterFont,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                fontSize = 10.sp,
-                maxLines = 1
+                fontSize = 9.5.sp,
+                maxLines = 1,
+                softWrap = false
             )
         }
     }

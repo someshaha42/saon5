@@ -252,4 +252,21 @@
     <string name="cd_audio_export">Export WAV directly to Music/Gallery</string>
     <string name="cd_audio_exported">Exported to Music/Gallery</string>
     <string name="cd_audio_refresh_music">Refresh music list</string>
+    <string name="nav_upscale">Upscale</string>
+    <string name="upscale_title">Upscale</string>
+    <string name="upscale_badge_offline">x4 • Offline</string>
+    <string name="upscale_pick_image">Pick Image</string>
+    <string name="upscale_import_model">Import Model</string>
+    <string name="upscale_replace_model">Replace Model</string>
+    <string name="upscale_start_generate">Upscale 4× Image</string>
+    <string name="upscale_model_title">Real-ESRGAN x4plus Model</string>
+    <string name="upscale_model_missing_hint">Import realesrgan_x4plus.onnx (or ZIP) offline from your file manager. Not bundled in source code.</string>
+    <string name="upscale_empty_preview">Pick an image from your system gallery to preview and upscale 4×.</string>
+    <string name="upscale_results_title">Upscaled Results</string>
+    <string name="upscale_empty_results">4× upscaled PNG images will appear here with Save to Gallery.</string>
+    <string name="upscale_notification_channel">Image Upscale</string>
+    <string name="upscale_notification_title">Upscale Processing</string>
+    <string name="cd_upscale_back">Back from Upscale</string>
+    <string name="cd_upscale_save_result">Save upscaled PNG to Gallery</string>
+    <string name="cd_upscale_saved_result">Saved to Gallery</string>
 </resources>

@@ -43,6 +43,7 @@ import com.example.features.eraser.EraserScreen
 import com.example.features.panels.ProjectSettingsPanel
 import com.example.features.remover.RemoverScreen
 import com.example.features.settings.SettingsScreen
+import com.example.features.upscale.UpscaleScreen
 import com.example.ui.theme.S5EditorTheme
 
 class MainActivity : ComponentActivity() {
@@ -71,6 +72,7 @@ class MainActivity : ComponentActivity() {
             val removerFromEditor by viewModel.removerFromEditor.collectAsStateWithLifecycle()
             val eraserFromEditor by viewModel.eraserFromEditor.collectAsStateWithLifecycle()
             val audioFromEditor by viewModel.audioFromEditor.collectAsStateWithLifecycle()
+            val upscaleFromEditor by viewModel.upscaleFromEditor.collectAsStateWithLifecycle()
             val lifecycleOwner = LocalLifecycleOwner.current
             DisposableEffect(lifecycleOwner, viewModel) {
                 val observer = LifecycleEventObserver { _, event ->
@@ -122,7 +124,8 @@ class MainActivity : ComponentActivity() {
                                 onOpenCaption = { viewModel.openCaption() },
                                 onOpenRemover = { viewModel.openRemover() },
                                 onOpenEraser = { viewModel.openEraser() },
-                                onOpenAudio = { viewModel.openAudio() }
+                                onOpenAudio = { viewModel.openAudio() },
+                                onOpenUpscale = { viewModel.openUpscale() }
                             )
                             AnimatedVisibility(
                                 visible = state.showCreateProjectSheet,
@@ -202,6 +205,7 @@ class MainActivity : ComponentActivity() {
                             onSelectRemoverTab = { viewModel.openRemover() },
                             onSelectEraserTab = { viewModel.openEraser() },
                             onSelectAudioTab = { viewModel.openAudio() },
+                            onSelectUpscaleTab = { viewModel.openUpscale() },
                             onBack = { viewModel.closeCaption() },
                             onImportModelUri = { captionViewModel.importOrReplaceModel(it) },
                             onCancelModelImport = { captionViewModel.cancelModelImport() },
@@ -230,6 +234,7 @@ class MainActivity : ComponentActivity() {
                             onSelectCaptionTab = { viewModel.openCaption() },
                             onSelectEraserTab = { viewModel.openEraser() },
                             onSelectAudioTab = { viewModel.openAudio() },
+                            onSelectUpscaleTab = { viewModel.openUpscale() },
                             onBack = { viewModel.closeRemover() }
                         )
                     }
@@ -243,6 +248,7 @@ class MainActivity : ComponentActivity() {
                             onSelectCaptionTab = { viewModel.openCaption() },
                             onSelectRemoverTab = { viewModel.openRemover() },
                             onSelectAudioTab = { viewModel.openAudio() },
+                            onSelectUpscaleTab = { viewModel.openUpscale() },
                             onBack = { viewModel.closeEraser() }
                         )
                     }
@@ -256,7 +262,22 @@ class MainActivity : ComponentActivity() {
                             onSelectCaptionTab = { viewModel.openCaption() },
                             onSelectRemoverTab = { viewModel.openRemover() },
                             onSelectEraserTab = { viewModel.openEraser() },
+                            onSelectUpscaleTab = { viewModel.openUpscale() },
                             onBack = { viewModel.closeAudio() }
+                        )
+                    }
+                    AppRoute.UPSCALE -> {
+                        BackHandler {
+                            viewModel.closeUpscale()
+                        }
+                        UpscaleScreen(
+                            showBottomTabBar = !upscaleFromEditor,
+                            onSelectHomeTab = { viewModel.goHome() },
+                            onSelectCaptionTab = { viewModel.openCaption() },
+                            onSelectRemoverTab = { viewModel.openRemover() },
+                            onSelectEraserTab = { viewModel.openEraser() },
+                            onSelectAudioTab = { viewModel.openAudio() },
+                            onBack = { viewModel.closeUpscale() }
                         )
                     }
                 }

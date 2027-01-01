@@ -48,6 +48,10 @@
             android:name=".features.audio.AudioToolForegroundService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <service
+            android:name=".features.upscale.UpscaleForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
     </application>
 
 </manifest>
