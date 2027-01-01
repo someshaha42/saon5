@@ -29,6 +29,7 @@ datastorePreferences = "1.1.4"
 coilCompose = "2.7.0"
 kotlinxCoroutines = "1.10.2"
 kotlinxSerializationJson = "1.8.1"
+onnxRuntimeAndroid = "1.22.0"
 # Media3 removed — export uses pure Java OpenGL ES 3.2 + Android Media APIs
 
 # --- Testing ---
@@ -54,6 +55,7 @@ coil-compose = { group = "io.coil-kt", name = "coil-compose", version.ref = "coi
 coil-video = { group = "io.coil-kt", name = "coil-video", version.ref = "coilCompose" }
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "kotlinxCoroutines" }
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "kotlinxSerializationJson" }
+onnxruntime-android = { group = "com.microsoft.onnxruntime", name = "onnxruntime-android", version.ref = "onnxRuntimeAndroid" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 
 [plugins]

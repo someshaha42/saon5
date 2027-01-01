@@ -193,4 +193,14 @@ object AppIcons {
         val verified: ImageVector = Icons.Rounded.VerifiedUser
         val modelChip: ImageVector = Icons.Rounded.Memory
     }
+
+    object Remover {
+        val cutout: ImageVector = Icons.Rounded.AutoFixHigh
+        val importZip: ImageVector = Icons.Rounded.FolderOpen
+        val savePng: ImageVector = Icons.Rounded.Save
+        val savedCheck: ImageVector = Icons.Rounded.CheckCircle
+        val photo: ImageVector = Icons.Rounded.PhotoLibrary
+        val video: ImageVector = Icons.Rounded.Videocam
+        val notice: ImageVector = Icons.Rounded.VerifiedUser
+    }
 }

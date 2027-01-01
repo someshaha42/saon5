@@ -70,7 +70,8 @@ fun HomeScreen(
     onToggleSelectMode: () -> Unit,
     onToggleSelectProject: (String) -> Unit,
     onDeleteSelected: () -> Unit,
-    onOpenCaption: () -> Unit = {}
+    onOpenCaption: () -> Unit = {},
+    onOpenRemover: () -> Unit = {}
 ) {
     val palette = LocalS5Palette.current
     var renamingProject by remember { mutableStateOf<EditorProject?>(null) }
@@ -168,7 +169,8 @@ fun HomeScreen(
             PrimaryBottomTabBar(
                 activeTab = PrimaryTab.HOME,
                 onSelectHome = {},
-                onSelectCaption = onOpenCaption
+                onSelectCaption = onOpenCaption,
+                onSelectRemover = onOpenRemover
             )
         }
     }

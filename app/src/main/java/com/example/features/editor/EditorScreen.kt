@@ -718,6 +718,9 @@ fun EditorScreen(
                     BottomToolItem(AppIcons.Caption.closedCaption, stringResource(R.string.tool_caption), "tool_caption") {
                         viewModel.openCaption()
                     }
+                    BottomToolItem(AppIcons.Remover.cutout, stringResource(R.string.tool_remover), "tool_remover") {
+                        viewModel.openRemover()
+                    }
                 }
             }
         }

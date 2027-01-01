@@ -34,10 +34,10 @@ import com.example.ui.icons.AppIcons
 import com.example.ui.theme.InterFont
 import com.example.ui.theme.LocalS5Palette
 
-enum class PrimaryTab { HOME, CAPTION }
+enum class PrimaryTab { HOME, CAPTION, REMOVER }
 
 /**
- * Clean 2-tab bottom navigation bar shared by Home and Caption screens.
+ * Clean 3-tab bottom navigation bar shared by Home, Caption, and Remover screens.
  * Matches S5 Editor's crisp flat bar aesthetic and guarantees 48.dp+ touch targets.
  */
 @Composable
@@ -45,6 +45,7 @@ fun PrimaryBottomTabBar(
     activeTab: PrimaryTab,
     onSelectHome: () -> Unit,
     onSelectCaption: () -> Unit,
+    onSelectRemover: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val palette = LocalS5Palette.current
@@ -63,7 +64,7 @@ fun PrimaryBottomTabBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(60.dp)
-                .padding(horizontal = 24.dp),
+                .padding(horizontal = 12.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -81,6 +82,14 @@ fun PrimaryBottomTabBar(
                 selected = activeTab == PrimaryTab.CAPTION,
                 testTag = "nav_tab_caption",
                 onClick = onSelectCaption,
+                modifier = Modifier.weight(1f)
+            )
+            PrimaryTabItem(
+                icon = AppIcons.Remover.cutout,
+                label = stringResource(R.string.nav_remover),
+                selected = activeTab == PrimaryTab.REMOVER,
+                testTag = "nav_tab_remover",
+                onClick = onSelectRemover,
                 modifier = Modifier.weight(1f)
             )
         }

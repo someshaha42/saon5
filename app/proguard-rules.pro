@@ -5,3 +5,5 @@
 -keepclassmembers class * implements com.example.features.caption.WhisperProgressListener {
     public void onProgress(int, java.lang.String);
 }
+-keep class ai.onnxruntime.** { *; }
+-dontwarn ai.onnxruntime.**

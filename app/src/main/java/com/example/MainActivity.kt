@@ -39,6 +39,7 @@ import com.example.features.editor.EditorScreen
 import com.example.features.editor.EditorViewModel
 import com.example.features.home.HomeScreen
 import com.example.features.panels.ProjectSettingsPanel
+import com.example.features.remover.RemoverScreen
 import com.example.features.settings.SettingsScreen
 import com.example.ui.theme.S5EditorTheme
 
@@ -65,6 +66,7 @@ class MainActivity : ComponentActivity() {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
             val captionState by captionViewModel.uiState.collectAsStateWithLifecycle()
             val captionFromEditor by viewModel.captionFromEditor.collectAsStateWithLifecycle()
+            val removerFromEditor by viewModel.removerFromEditor.collectAsStateWithLifecycle()
             val lifecycleOwner = LocalLifecycleOwner.current
             DisposableEffect(lifecycleOwner, viewModel) {
                 val observer = LifecycleEventObserver { _, event ->
@@ -113,7 +115,8 @@ class MainActivity : ComponentActivity() {
                                 onToggleSelectMode = { viewModel.toggleHomeSelectionMode() },
                                 onToggleSelectProject = { viewModel.toggleHomeProjectSelection(it) },
                                 onDeleteSelected = { viewModel.deleteSelectedHomeProjects() },
-                                onOpenCaption = { viewModel.openCaption() }
+                                onOpenCaption = { viewModel.openCaption() },
+                                onOpenRemover = { viewModel.openRemover() }
                             )
                             AnimatedVisibility(
                                 visible = state.showCreateProjectSheet,
@@ -190,6 +193,7 @@ class MainActivity : ComponentActivity() {
                             state = captionState,
                             showBottomTabBar = !captionFromEditor,
                             onSelectHomeTab = { viewModel.goHome() },
+                            onSelectRemoverTab = { viewModel.openRemover() },
                             onBack = { viewModel.closeCaption() },
                             onImportModelUri = { captionViewModel.importOrReplaceModel(it) },
                             onCancelModelImport = { captionViewModel.cancelModelImport() },
@@ -206,6 +210,17 @@ class MainActivity : ComponentActivity() {
                             onStartVideoExport = { captionViewModel.startCaptionVideoExport() },
                             onCancelVideoExport = { captionViewModel.cancelCaptionVideoExport() },
                             onResetVideoExportState = { captionViewModel.resetCaptionVideoExportState() }
+                        )
+                    }
+                    AppRoute.REMOVER -> {
+                        BackHandler {
+                            viewModel.closeRemover()
+                        }
+                        RemoverScreen(
+                            showBottomTabBar = !removerFromEditor,
+                            onSelectHomeTab = { viewModel.goHome() },
+                            onSelectCaptionTab = { viewModel.openCaption() },
+                            onBack = { viewModel.closeRemover() }
                         )
                     }
                 }

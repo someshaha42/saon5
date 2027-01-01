@@ -75,6 +75,7 @@ fun CaptionScreen(
     state: CaptionUiState,
     showBottomTabBar: Boolean,
     onSelectHomeTab: () -> Unit,
+    onSelectRemoverTab: () -> Unit = {},
     onBack: () -> Unit,
     onImportModelUri: (android.net.Uri) -> Unit,
     onCancelModelImport: () -> Unit,
@@ -358,7 +359,8 @@ fun CaptionScreen(
             PrimaryBottomTabBar(
                 activeTab = PrimaryTab.CAPTION,
                 onSelectHome = onSelectHomeTab,
-                onSelectCaption = {}
+                onSelectCaption = {},
+                onSelectRemover = onSelectRemoverTab
             )
         }
     }

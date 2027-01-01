@@ -112,7 +112,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
 
-enum class AppRoute { HOME, EDITOR, SETTINGS, CAPTION }
+enum class AppRoute { HOME, EDITOR, SETTINGS, CAPTION, REMOVER }
 enum class SortOrder(val label: String) {
     DATE_MODIFIED("Date Modified"),
     NAME_AZ("Name (A-Z)"),
@@ -465,6 +465,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private val _captionFromEditor = MutableStateFlow(false)
     val captionFromEditor: StateFlow<Boolean> = _captionFromEditor.asStateFlow()
 
+    private var removerReturnRoute: AppRoute = AppRoute.HOME
+    private val _removerFromEditor = MutableStateFlow(false)
+    val removerFromEditor: StateFlow<Boolean> = _removerFromEditor.asStateFlow()
+
     fun openSettings() {
         _uiState.update { it.copy(route = AppRoute.SETTINGS) }
     }
@@ -487,6 +491,26 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun closeCaption() {
         val target = if (captionReturnRoute == AppRoute.EDITOR && _uiState.value.activeProjectId != null) {
+            AppRoute.EDITOR
+        } else {
+            AppRoute.HOME
+        }
+        _uiState.update { it.copy(route = target) }
+    }
+
+    fun openRemover() {
+        stopPlayback()
+        val current = _uiState.value.route
+        if (current != AppRoute.REMOVER) {
+            val fromEditor = current == AppRoute.EDITOR && _uiState.value.activeProjectId != null
+            removerReturnRoute = if (fromEditor) AppRoute.EDITOR else AppRoute.HOME
+            _removerFromEditor.value = fromEditor
+        }
+        _uiState.update { it.copy(route = AppRoute.REMOVER) }
+    }
+
+    fun closeRemover() {
+        val target = if (removerReturnRoute == AppRoute.EDITOR && _uiState.value.activeProjectId != null) {
             AppRoute.EDITOR
         } else {
             AppRoute.HOME
