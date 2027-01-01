@@ -70,10 +70,13 @@ import java.util.Locale
 fun CaptionStylePreviewCard(
     segments: List<CaptionSegment>,
     styleSettings: CaptionStyleSettings,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isSample: Boolean = false
 ) {
     val palette = LocalS5Palette.current
-    val timeline = remember(segments) { CaptionTimingEngine.buildTimeline(segments) }
+    val timeline = remember(segments, isSample) {
+        CaptionTimingEngine.buildTimeline(segments, isSampleOverride = isSample)
+    }
 
     var isPlaying by remember(timeline) { mutableStateOf(true) }
     var currentMs by remember(timeline) { mutableLongStateOf(0L) }

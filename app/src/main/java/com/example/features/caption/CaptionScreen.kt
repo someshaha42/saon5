@@ -248,7 +248,8 @@ fun CaptionScreen(
                 item(key = "style_preview_card") {
                     CaptionStylePreviewCard(
                         segments = successResult?.segments.orEmpty(),
-                        styleSettings = state.styleSettings
+                        styleSettings = state.styleSettings,
+                        isSample = successResult?.isSample ?: true
                     )
                 }
 
@@ -918,12 +919,18 @@ private fun CaptionResultsHeaderCard(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
-                    .background(palette.accentBlueSurface)
+                    .background(
+                        if (result.isSample) palette.cardRecessed else palette.accentBlueSurface
+                    )
                     .padding(horizontal = 10.dp, vertical = 5.dp)
             ) {
                 Text(
-                    text = "${result.detectedLanguageName} (${probPct}%) • $modeLabel",
-                    color = palette.accentBlue,
+                    text = if (result.isSample) {
+                        stringResource(R.string.caption_preview_sample_badge)
+                    } else {
+                        "${result.detectedLanguageName} (${probPct}%) • $modeLabel"
+                    },
+                    color = if (result.isSample) palette.textSecondary else palette.accentBlue,
                     fontFamily = InterFont,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 11.sp

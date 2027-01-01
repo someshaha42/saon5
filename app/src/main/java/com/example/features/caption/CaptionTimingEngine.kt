@@ -57,13 +57,38 @@ object CaptionTimingEngine {
         CaptionSegment(index = 3, startMs = 5300L, endMs = 7300L, text = "Win $500 right now")
     )
 
-    fun buildTimeline(segments: List<CaptionSegment>): CaptionTimeline {
+    /**
+     * Builds a complete, editable sample [CaptionJobResult] containing normalized segments,
+     * pre-generated word-level emojis, and ready-to-export SRT output.
+     */
+    fun createSampleJobResult(): CaptionJobResult {
+        val processed = CaptionTextProcessor.processRawSegments(sampleRawSegments)
+        val normalized = SrtFormatter.normalizeSegments(processed)
+        val srt = SrtFormatter.formatSrt(normalized, includeEmojis = false)
+        val durationMs = normalized.lastOrNull()?.endMs ?: 0L
+        return CaptionJobResult(
+            layerId = "__sample__",
+            detectedLanguageCode = "auto",
+            detectedLanguageName = "Sample",
+            languageProbability = 0f,
+            segments = normalized,
+            srtContent = srt,
+            sourceName = "sample_captions",
+            durationMs = durationMs,
+            isSample = true
+        )
+    }
+
+    fun buildTimeline(
+        segments: List<CaptionSegment>,
+        isSampleOverride: Boolean? = null
+    ): CaptionTimeline {
         val usable = segments.filter { it.text.isNotBlank() && it.endMs > it.startMs }
         if (usable.isEmpty()) {
             val processedSample = CaptionTextProcessor.processRawSegments(sampleRawSegments)
             return buildFromProcessedSegments(processedSample, isSample = true)
         }
-        return buildFromProcessedSegments(usable, isSample = false)
+        return buildFromProcessedSegments(usable, isSample = isSampleOverride ?: false)
     }
 
     private fun buildFromProcessedSegments(

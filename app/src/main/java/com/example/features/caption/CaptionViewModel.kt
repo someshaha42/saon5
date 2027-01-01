@@ -27,6 +27,9 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
 
     private val _uiState = MutableStateFlow(
         CaptionUiState(
+            processingState = CaptionProcessingState.Success(
+                CaptionTimingEngine.createSampleJobResult()
+            ),
             engineAvailable = WhisperNativeBridge.isLibraryLoaded,
             engineInfo = engine.getEngineInfo(),
             engineLoadError = WhisperNativeBridge.loadError
@@ -124,13 +127,18 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { current ->
             if (current.layerTarget == target) return@update current
             val newLayerId = (target as? CaptionLayerTarget.Ready)?.layerId
-            val existingResultLayerId = (current.processingState as? CaptionProcessingState.Success)?.result?.layerId
-            val shouldClearProcessing = !current.isProcessing &&
-                existingResultLayerId != null &&
-                existingResultLayerId != newLayerId
+            val existingResult = (current.processingState as? CaptionProcessingState.Success)?.result
+            val shouldResetToSample = !current.isProcessing &&
+                existingResult != null &&
+                !existingResult.isSample &&
+                existingResult.layerId != newLayerId
             current.copy(
                 layerTarget = target,
-                processingState = if (shouldClearProcessing) CaptionProcessingState.Idle else current.processingState
+                processingState = if (shouldResetToSample) {
+                    CaptionProcessingState.Success(CaptionTimingEngine.createSampleJobResult())
+                } else {
+                    current.processingState
+                }
             )
         }
     }

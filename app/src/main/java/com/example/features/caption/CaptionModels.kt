@@ -165,7 +165,8 @@ data class CaptionJobResult(
     val segments: List<CaptionSegment>,
     val srtContent: String,
     val sourceName: String,
-    val durationMs: Long
+    val durationMs: Long,
+    val isSample: Boolean = false
 )
 
 sealed interface CaptionProcessingState {
