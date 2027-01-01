@@ -6,10 +6,18 @@ import android.net.Uri
 import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import android.content.Intent
+import androidx.core.content.ContextCompat
 import com.example.core.export.ExportConfig
 import com.example.core.export.ExportState
-import com.example.core.export.Mp4ExportEngine
+import com.example.core.export.recording.EncodingForegroundService
+import com.example.core.export.recording.PendingProjectExport
+import com.example.core.export.recording.RecordingSessionManager
+import com.example.core.export.recording.RecordingSessionState
 import com.example.core.model.AspectRatioPreset
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import com.example.core.model.BezierControlPoint
 import com.example.core.model.BezierCurveData
 import com.example.core.model.BorderEffectData
@@ -219,7 +227,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private var activeGestureObjectId: String? = null
     private var activeGestureSource: TransformSource = TransformSource.TWO_FINGER_PINCH_ROTATE
     private var activeGestureDirty: Boolean = false
-    private var exportJob: Job? = null
     private val savedPanelDrafts = mutableMapOf<Pair<String, OptionPanelType>, SavedPanelDraft>()
 
     private data class SavedPanelDraft(
@@ -263,6 +270,73 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     projects = loadedProjects,
                     settings = loadedSettings
                 )
+            }
+        }
+        viewModelScope.launch {
+            RecordingSessionManager.state.collect { sessionState ->
+                when (sessionState) {
+                    RecordingSessionState.Idle -> {
+                        if (_uiState.value.exportState is ExportState.Running) {
+                            _uiState.update { it.copy(exportState = ExportState.Idle) }
+                        }
+                    }
+                    is RecordingSessionState.Recording -> {
+                        _uiState.update {
+                            it.copy(
+                                exportState = ExportState.Running(
+                                    progress = sessionState.progress,
+                                    stage = sessionState.stage,
+                                    currentFrame = sessionState.currentFrame,
+                                    totalFrames = sessionState.totalFrames,
+                                    videoEncoderUsed = sessionState.videoEncoderUsed,
+                                    audioEncoderUsed = sessionState.audioEncoderUsed,
+                                    elapsedSeconds = sessionState.elapsedSeconds,
+                                    totalDurationSeconds = sessionState.totalDurationSeconds,
+                                    isPaused = sessionState.isPaused
+                                )
+                            )
+                        }
+                    }
+                    is RecordingSessionState.Stopping -> {
+                        val current = _uiState.value.exportState as? ExportState.Running
+                        _uiState.update {
+                            it.copy(
+                                exportState = ExportState.Running(
+                                    progress = current?.progress ?: 0.99f,
+                                    stage = sessionState.stage,
+                                    currentFrame = current?.currentFrame ?: 0,
+                                    totalFrames = current?.totalFrames ?: 0,
+                                    videoEncoderUsed = current?.videoEncoderUsed.orEmpty(),
+                                    audioEncoderUsed = current?.audioEncoderUsed.orEmpty(),
+                                    elapsedSeconds = current?.elapsedSeconds ?: 0L,
+                                    totalDurationSeconds = current?.totalDurationSeconds ?: 0L,
+                                    isPaused = false
+                                )
+                            )
+                        }
+                    }
+                    is RecordingSessionState.Completed -> {
+                        _uiState.update {
+                            it.copy(
+                                exportState = ExportState.Success(
+                                    uri = sessionState.uri,
+                                    displayName = sessionState.displayName,
+                                    widthPx = sessionState.widthPx,
+                                    heightPx = sessionState.heightPx,
+                                    fps = sessionState.fps,
+                                    fileSizeBytes = sessionState.fileSizeBytes,
+                                    videoEncoderUsed = sessionState.videoEncoderUsed,
+                                    audioEncoderUsed = sessionState.audioEncoderUsed
+                                )
+                            )
+                        }
+                    }
+                    is RecordingSessionState.Error -> {
+                        _uiState.update {
+                            it.copy(exportState = ExportState.Error(sessionState.message))
+                        }
+                    }
+                }
             }
         }
     }
@@ -3718,7 +3792,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(showProjectSettingsSheet = show) }
     }
 
-    // ---- MP4 HEVC + AAC Export ----
+    // ---- FrameScope Background MediaProjection Export ----
 
     fun showExportSheet(show: Boolean) {
         _uiState.update { it.copy(showExportSheet = show) }
@@ -3729,41 +3803,98 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun resetExportState() {
+        RecordingSessionManager.resetToIdle()
         _uiState.update { it.copy(exportState = ExportState.Idle) }
     }
 
-    fun startExport() {
-        if (exportJob?.isActive == true) return
+    fun startMediaProjectionExport(resultCode: Int, resultData: Intent) {
+        if (RecordingSessionManager.getActiveSessionId() != null) return
         val project = _uiState.value.activeProject ?: return
         val config = _uiState.value.exportConfig
         stopPlayback()
+
+        val (outWidth, outHeight) = config.resolution.resolveDimensions(project.resolvedAspectRatio())
+        val fps = config.frameRate.fps
+        val durationUs = project.endingPointUs.coerceAtLeast(1_000_000L)
+        val totalDurationSeconds = ((durationUs + 500_000L) / 1_000_000L).coerceAtLeast(1L)
+        val totalFrames = ((durationUs.toDouble() / 1_000_000.0) * fps.toDouble()).toInt().coerceAtLeast(1)
+
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val safeName = project.name.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "S5_Video" }
+        val displayName = "${safeName}_$stamp.mp4"
+        val sessionId = UUID.randomUUID().toString()
+
+        RecordingSessionManager.stagePendingExport(
+            PendingProjectExport(
+                sessionId = sessionId,
+                project = project,
+                config = config,
+                outputWidth = outWidth,
+                outputHeight = outHeight,
+                fps = fps,
+                durationUs = durationUs,
+                displayName = displayName
+            )
+        )
+
         _uiState.update {
             it.copy(
                 showExportSheet = true,
-                exportState = ExportState.Running(0f, "Preparing MP4 export...")
+                exportState = ExportState.Running(
+                    progress = 0f,
+                    stage = "Starting background MediaProjection service…",
+                    currentFrame = 0,
+                    totalFrames = totalFrames,
+                    videoEncoderUsed = "H.265 (${outWidth}×${outHeight} @ $fps FPS)",
+                    audioEncoderUsed = "AAC 48 kHz",
+                    elapsedSeconds = 0L,
+                    totalDurationSeconds = totalDurationSeconds,
+                    isPaused = false
+                )
             )
         }
-        exportJob = viewModelScope.launch {
-            try {
-                val result = Mp4ExportEngine.export(
-                    context = getApplication(),
-                    project = project,
-                    config = config
-                ) { running ->
-                    _uiState.update { it.copy(exportState = running) }
-                }
-                _uiState.update { it.copy(exportState = result) }
-            } catch (_: CancellationException) {
-                _uiState.update { it.copy(exportState = ExportState.Idle) }
-                showToast("Export cancelled")
+
+        val app = getApplication<Application>()
+        val serviceIntent = EncodingForegroundService.createStartIntent(
+            context = app,
+            sessionId = sessionId,
+            resultCode = resultCode,
+            resultData = resultData
+        )
+        runCatching {
+            ContextCompat.startForegroundService(app, serviceIntent)
+        }.onFailure { err ->
+            RecordingSessionManager.updateState(
+                RecordingSessionState.Error(err.message ?: "Could not start export service.")
+            )
+        }
+    }
+
+    fun onExportPermissionDenied(message: String) {
+        _uiState.update { it.copy(exportState = ExportState.Error(message)) }
+    }
+
+    fun togglePauseExport() {
+        val app = getApplication<Application>()
+        if (RecordingSessionManager.getActiveSessionId() != null) {
+            runCatching {
+                app.startService(EncodingForegroundService.createTogglePauseIntent(app))
             }
         }
     }
 
     fun cancelExport() {
-        exportJob?.cancel()
-        exportJob = null
-        _uiState.update { it.copy(exportState = ExportState.Idle) }
+        val app = getApplication<Application>()
+        val activeId = RecordingSessionManager.getActiveSessionId()
+        if (activeId != null) {
+            runCatching {
+                app.startService(EncodingForegroundService.createStopIntent(app, activeId))
+            }
+        } else {
+            RecordingSessionManager.resetToIdle()
+            _uiState.update { it.copy(exportState = ExportState.Idle) }
+        }
+        showToast("Export cancelled")
     }
 
     // ---- Helpers ----

@@ -37,8 +37,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.R
+import com.example.core.export.ExportMediaUtils
 import com.example.core.export.ExportState
-import com.example.core.export.Mp4ExportEngine
 import com.example.ui.icons.AppIcons
 import com.example.ui.theme.InterFont
 import com.example.ui.theme.JetBrainsMonoFont
@@ -226,7 +226,7 @@ fun CaptionVideoExportDialog(
                                         fontSize = 13.sp
                                     )
                                     Text(
-                                        text = "${exportState.widthPx}×${exportState.heightPx} • ${exportState.fps} FPS • ${Mp4ExportEngine.formatFileSize(exportState.fileSizeBytes)}",
+                                        text = "${exportState.widthPx}×${exportState.heightPx} • ${exportState.fps} FPS • ${ExportMediaUtils.formatFileSize(exportState.fileSizeBytes)}",
                                         color = palette.textPrimary,
                                         fontFamily = JetBrainsMonoFont,
                                         fontSize = 11.sp
@@ -240,7 +240,7 @@ fun CaptionVideoExportDialog(
                             ) {
                                 if (exportState.uri != null) {
                                     OutlinedButton(
-                                        onClick = { Mp4ExportEngine.shareExportedVideo(context, exportState.uri) },
+                                        onClick = { ExportMediaUtils.shareExportedVideo(context, exportState.uri) },
                                         shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier
                                             .weight(1f)
@@ -260,7 +260,7 @@ fun CaptionVideoExportDialog(
                                         )
                                     }
                                     Button(
-                                        onClick = { Mp4ExportEngine.openExportedVideo(context, exportState.uri) },
+                                        onClick = { ExportMediaUtils.openExportedVideo(context, exportState.uri) },
                                         shape = RoundedCornerShape(12.dp),
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = palette.accentBlue,

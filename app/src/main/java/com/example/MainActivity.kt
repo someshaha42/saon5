@@ -28,6 +28,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.core.export.recording.RecordingSessionManager
 import com.example.core.model.LayerType
 import com.example.core.model.ProjectPanelMode
 import com.example.features.caption.CaptionLayerTarget
@@ -42,6 +43,16 @@ import com.example.features.settings.SettingsScreen
 import com.example.ui.theme.S5EditorTheme
 
 class MainActivity : ComponentActivity() {
+    override fun onStart() {
+        super.onStart()
+        RecordingSessionManager.setAppInForeground(true)
+    }
+
+    override fun onStop() {
+        RecordingSessionManager.setAppInForeground(false)
+        super.onStop()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(

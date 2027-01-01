@@ -160,4 +160,18 @@
     <string name="caption_export_bitrate_label">Video Bitrate</string>
     <string name="caption_export_codec_summary">HEVC (H.265) • MP4 • Gallery</string>
     <string name="caption_export_save_gallery">Save</string>
+    <string name="notification_channel_name">Video Export</string>
+    <string name="notification_title">S5 Editor Export</string>
+    <string name="notification_text">Background MediaProjection export is active</string>
+    <string name="notification_action_pause">Pause</string>
+    <string name="notification_action_continue">Continue</string>
+    <string name="notification_action_stop">Stop</string>
+    <string name="notification_action_save">Save</string>
+    <string name="export_complete_channel_name">Export Complete</string>
+    <string name="export_pause">Pause</string>
+    <string name="export_resume">Resume</string>
+    <string name="export_background_notice">Runs in the background via MediaProjection. You can switch apps freely — notifications, overlays, and touches will not appear in the exported video.</string>
+    <string name="export_realtime_duration_label">Real-time Duration</string>
+    <string name="export_service_card_title">Background Capture Engine</string>
+    <string name="export_permission_denied">Screen capture permission is required to start background export.</string>
 </resources>

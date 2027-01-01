@@ -233,7 +233,10 @@ sealed interface ExportState {
         val currentFrame: Int = 0,
         val totalFrames: Int = 0,
         val videoEncoderUsed: String = ExportSpec.PREFERRED_VIDEO_ENCODER,
-        val audioEncoderUsed: String = ExportSpec.PREFERRED_AUDIO_ENCODER
+        val audioEncoderUsed: String = ExportSpec.PREFERRED_AUDIO_ENCODER,
+        val elapsedSeconds: Long = 0L,
+        val totalDurationSeconds: Long = 0L,
+        val isPaused: Boolean = false
     ) : ExportState
 
     data class Success(

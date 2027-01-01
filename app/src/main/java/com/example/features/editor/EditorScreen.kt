@@ -793,7 +793,11 @@ fun EditorScreen(
                 projectDurationUs = project.endingPointUs,
                 exportState = state.exportState,
                 onUpdateConfig = { viewModel.updateExportConfig(it) },
-                onStartExport = { viewModel.startExport() },
+                onStartMediaProjectionExport = { resultCode, data ->
+                    viewModel.startMediaProjectionExport(resultCode, data)
+                },
+                onExportPermissionDenied = { msg -> viewModel.onExportPermissionDenied(msg) },
+                onTogglePauseExport = { viewModel.togglePauseExport() },
                 onCancelExport = { viewModel.cancelExport() },
                 onResetState = { viewModel.resetExportState() },
                 onDismiss = { viewModel.showExportSheet(false) }

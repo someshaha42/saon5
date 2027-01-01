@@ -1,7 +1,15 @@
 package com.example.features.panels
 
+import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -73,10 +81,10 @@ import com.example.core.export.CodecCapabilityProbe
 import com.example.core.export.CodecProbeStatus
 import com.example.core.export.ExportConfig
 import com.example.core.export.ExportFrameRate
+import com.example.core.export.ExportMediaUtils
 import com.example.core.export.ExportResolution
 import com.example.core.export.ExportSpec
 import com.example.core.export.ExportState
-import com.example.core.export.Mp4ExportEngine
 import com.example.ui.icons.AppIcons
 import com.example.ui.theme.InterFont
 import com.example.ui.theme.JetBrainsMonoFont
@@ -87,10 +95,8 @@ import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 /**
- * Full-screen MP4 export modal displaying the locked dual-track pipeline specs:
- * - Media Muxer Container: MP4 (HEVC video + AAC audio as separate tracks)
- * - Video Encoder: MediaTek `c2.mtk.hevc.encoder` (Hardware, HEVC Main / High Tier L5, COLOR_FormatSurface)
- * - Audio Encoder: `c2.android.aac.encoder` (Software, audio/mp4a-latm, 48 kHz, Stereo, 192 kbps)
+ * Full-screen MP4 export modal powered by the integrated FrameScope (Engines5)
+ * background `mediaProjection` Foreground Service (`EncodingForegroundService`).
  */
 @Composable
 fun ExportPanel(
@@ -99,7 +105,9 @@ fun ExportPanel(
     projectDurationUs: Long,
     exportState: ExportState,
     onUpdateConfig: (ExportConfig) -> Unit,
-    onStartExport: () -> Unit,
+    onStartMediaProjectionExport: (resultCode: Int, data: Intent) -> Unit,
+    onExportPermissionDenied: (String) -> Unit,
+    onTogglePauseExport: () -> Unit,
     onCancelExport: () -> Unit,
     onResetState: () -> Unit,
     onDismiss: () -> Unit
@@ -109,9 +117,51 @@ fun ExportPanel(
     val scope = rememberCoroutineScope()
     var probeStatus by remember { mutableStateOf<CodecProbeStatus?>(null) }
     var safSaveStatus by remember { mutableStateOf<String?>(null) }
+    val permissionDeniedMessage = stringResource(R.string.export_permission_denied)
 
     LaunchedEffect(Unit) {
         probeStatus = withContext(Dispatchers.Default) { CodecCapabilityProbe.probe() }
+    }
+
+    val mediaProjectionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null) {
+            onStartMediaProjectionExport(result.resultCode, data)
+        } else {
+            onExportPermissionDenied(permissionDeniedMessage)
+        }
+    }
+
+    fun launchMediaProjectionConsent() {
+        val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
+        if (mpm != null) {
+            mediaProjectionLauncher.launch(mpm.createScreenCaptureIntent())
+        } else {
+            onExportPermissionDenied("MediaProjection service is unavailable on this device.")
+        }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        // Proceed with MediaProjection consent regardless of notification grant.
+        launchMediaProjectionConsent()
+    }
+
+    fun requestStartExport() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                return
+            }
+        }
+        launchMediaProjectionConsent()
     }
 
     val pendingUri = (exportState as? ExportState.Success)?.uri
@@ -122,7 +172,7 @@ fun ExportPanel(
         if (targetUri != null && src != null) {
             safSaveStatus = "Saving copy..."
             scope.launch {
-                val ok = Mp4ExportEngine.copyExportToSafUri(context, src, targetUri)
+                val ok = ExportMediaUtils.copyExportToSafUri(context, src, targetUri)
                 safSaveStatus = if (ok) "Saved copy to chosen folder" else "Could not save copy"
             }
         }
@@ -219,17 +269,18 @@ fun ExportPanel(
                         projectDurationUs = projectDurationUs,
                         probeStatus = probeStatus,
                         onUpdateConfig = onUpdateConfig,
-                        onStartExport = onStartExport
+                        onStartExport = ::requestStartExport
                     )
                     is ExportState.Running -> ExportRunningContent(
                         state = state,
+                        onTogglePause = onTogglePauseExport,
                         onCancel = onCancelExport
                     )
                     is ExportState.Success -> ExportSuccessContent(
                         state = state,
                         safSaveStatus = safSaveStatus,
-                        onOpen = { state.uri?.let { Mp4ExportEngine.openExportedVideo(context, it) } },
-                        onShare = { state.uri?.let { Mp4ExportEngine.shareExportedVideo(context, it) } },
+                        onOpen = { state.uri?.let { ExportMediaUtils.openExportedVideo(context, it) } },
+                        onShare = { state.uri?.let { ExportMediaUtils.shareExportedVideo(context, it) } },
                         onSaveToFolder = {
                             safSaveStatus = null
                             safLauncher.launch(state.displayName)
@@ -243,7 +294,7 @@ fun ExportPanel(
                     is ExportState.Error -> ExportErrorContent(
                         state = state,
                         onBack = onResetState,
-                        onRetry = onStartExport
+                        onRetry = ::requestStartExport
                     )
                 }
             }
@@ -424,7 +475,7 @@ private fun ExportSetupContent(
                                 fontSize = 10.5.sp
                             )
                             Text(
-                                text = "Est. ${Mp4ExportEngine.formatFileSize(estimatedBytes)}",
+                                text = "Est. ${ExportMediaUtils.formatFileSize(estimatedBytes)}",
                                 color = palette.textSecondary,
                                 fontFamily = JetBrainsMonoFont,
                                 fontSize = 10.5.sp
@@ -439,10 +490,28 @@ private fun ExportSetupContent(
                     }
                 }
 
+                // FrameScope Background Capture Engine Card
+                val realtimeDurationSec = ((projectDurationUs.coerceAtLeast(1_000_000L) + 500_000L) / 1_000_000L)
+                SpecCard(title = stringResource(R.string.export_service_card_title), badge = "Background") {
+                    SpecRow("Service", "EncodingForegroundService", highlight = true)
+                    SpecRow("Mode", "MediaProjection + Isolated Offscreen")
+                    SpecRow(
+                        stringResource(R.string.export_realtime_duration_label),
+                        ExportMediaUtils.formatElapsedTime(realtimeDurationSec)
+                    )
+                    Text(
+                        text = stringResource(R.string.export_background_notice),
+                        color = palette.textSecondary,
+                        fontFamily = InterFont,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp
+                    )
+                }
+
                 // Media Muxer Container
                 SpecCard(title = stringResource(R.string.export_muxer_title), badge = "MP4") {
                     SpecRow("Container", "MP4 + HEVC + AAC")
-                    SpecRow("Tracks", "Separate Video & Audio Tracks")
+                    SpecRow("Muxer", "NativeMuxer (Keyframe-Aligned)")
                 }
 
                 // Video Encoder Spec
@@ -543,6 +612,7 @@ private fun ExportSetupContent(
 @Composable
 private fun ExportRunningContent(
     state: ExportState.Running,
+    onTogglePause: () -> Unit,
     onCancel: () -> Unit
 ) {
     val palette = LocalS5Palette.current
@@ -552,6 +622,12 @@ private fun ExportRunningContent(
         label = "export_progress_ring"
     )
     val percent = (animatedProgress * 100f).roundToInt().coerceIn(0, 100)
+    val elapsedLabel = ExportMediaUtils.formatElapsedTime(state.elapsedSeconds)
+    val totalLabel = if (state.totalDurationSeconds > 0L) {
+        ExportMediaUtils.formatElapsedTime(state.totalDurationSeconds)
+    } else {
+        "--:--"
+    }
 
     Column(
         modifier = Modifier
@@ -566,7 +642,7 @@ private fun ExportRunningContent(
             contentAlignment = Alignment.Center
         ) {
             val trackColor = palette.cardRecessed
-            val arcColor = palette.accentBlueBright
+            val arcColor = if (state.isPaused) palette.textSecondary else palette.accentBlueBright
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val strokeWidth = 12.dp.toPx()
                 val inset = strokeWidth / 2f
@@ -590,14 +666,23 @@ private fun ExportRunningContent(
                     style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
                 )
             }
-            Text(
-                text = "$percent%",
-                color = palette.textPrimary,
-                fontFamily = JetBrainsMonoFont,
-                fontWeight = FontWeight.Bold,
-                fontSize = 30.sp,
-                modifier = Modifier.testTag("export_progress_percent")
-            )
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = "$percent%",
+                    color = palette.textPrimary,
+                    fontFamily = JetBrainsMonoFont,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 30.sp,
+                    modifier = Modifier.testTag("export_progress_percent")
+                )
+                Text(
+                    text = "$elapsedLabel / $totalLabel",
+                    color = palette.textSecondary,
+                    fontFamily = JetBrainsMonoFont,
+                    fontSize = 11.5.sp,
+                    modifier = Modifier.testTag("export_elapsed_time")
+                )
+            }
         }
 
         Spacer(Modifier.height(22.dp))
@@ -617,22 +702,52 @@ private fun ExportRunningContent(
             fontSize = 11.sp,
             textAlign = TextAlign.Center
         )
+        Spacer(Modifier.height(12.dp))
+        Text(
+            text = stringResource(R.string.export_background_notice),
+            color = palette.textSecondary,
+            fontFamily = InterFont,
+            fontSize = 11.5.sp,
+            lineHeight = 16.sp,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.widthIn(max = 320.dp)
+        )
 
-        Spacer(Modifier.height(32.dp))
-        OutlinedButton(
-            onClick = onCancel,
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier
-                .widthIn(min = 180.dp)
-                .height(48.dp)
-                .testTag("export_cancel_button")
+        Spacer(Modifier.height(28.dp))
+        Row(
+            modifier = Modifier.widthIn(max = 340.dp).fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(
-                text = stringResource(R.string.export_cancel),
-                color = palette.dangerRed,
-                fontFamily = InterFont,
-                fontWeight = FontWeight.SemiBold
-            )
+            OutlinedButton(
+                onClick = onTogglePause,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("export_pause_resume_button")
+            ) {
+                Text(
+                    text = stringResource(if (state.isPaused) R.string.export_resume else R.string.export_pause),
+                    color = palette.accentBlue,
+                    fontFamily = InterFont,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            OutlinedButton(
+                onClick = onCancel,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("export_cancel_button")
+            ) {
+                Text(
+                    text = stringResource(R.string.export_cancel),
+                    color = palette.dangerRed,
+                    fontFamily = InterFont,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
         }
     }
 }
@@ -682,7 +797,7 @@ private fun ExportSuccessContent(
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "${state.widthPx}×${state.heightPx} · ${state.fps} FPS · ${Mp4ExportEngine.formatFileSize(state.fileSizeBytes)}",
+            text = "${state.widthPx}×${state.heightPx} · ${state.fps} FPS · ${ExportMediaUtils.formatFileSize(state.fileSizeBytes)}",
             color = palette.textSecondary,
             fontFamily = JetBrainsMonoFont,
             fontSize = 12.sp
