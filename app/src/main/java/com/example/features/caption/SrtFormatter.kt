@@ -46,10 +46,24 @@ object SrtFormatter {
                 startMs = startMs,
                 endMs = endMs,
                 text = cleanedText,
-                noSpeechProb = seg.noSpeechProb
+                noSpeechProb = seg.noSpeechProb,
+                wordEmojis = seg.wordEmojis
             )
         }
         return normalized
+    }
+
+    /**
+     * Renders a segment's text with optional inline emojis attached directly to matching words.
+     */
+    fun renderSegmentText(seg: CaptionSegment, includeEmojis: Boolean): String {
+        val cleaned = seg.text.replace(Regex("\\s+"), " ").trim()
+        if (!includeEmojis || seg.wordEmojis.isEmpty() || cleaned.isEmpty()) return cleaned
+        val words = cleaned.split(' ')
+        return words.mapIndexed { idx, word ->
+            val emoji = seg.wordEmojis[idx]
+            if (emoji != null) "$word $emoji" else word
+        }.joinToString(" ")
     }
 
     /**
@@ -84,7 +98,7 @@ object SrtFormatter {
     /**
      * Generates a complete UTF-8 SubRip (.srt) document from timestamped segments.
      */
-    fun formatSrt(segments: List<CaptionSegment>): String {
+    fun formatSrt(segments: List<CaptionSegment>, includeEmojis: Boolean = false): String {
         val normalized = normalizeSegments(segments)
         if (normalized.isEmpty()) return ""
 
@@ -95,7 +109,7 @@ object SrtFormatter {
                 .append(" --> ")
                 .append(formatTimestampMs(seg.endMs))
                 .append('\n')
-            sb.append(wrapCaptionText(seg.text))
+            sb.append(wrapCaptionText(renderSegmentText(seg, includeEmojis)))
                 .append("\n\n")
         }
         return sb.toString()

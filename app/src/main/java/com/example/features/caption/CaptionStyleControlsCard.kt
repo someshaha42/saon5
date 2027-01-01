@@ -57,11 +57,12 @@ private enum class CaptionPopoverTarget {
 }
 
 /**
- * Caption Style & Color Card with 2 tabs:
- * - Style: Row View (Sentence/Word), Highlight (ON/OFF background-only + Sentence/Word/Letter
+ * Caption Style Card with 3 tabs:
+ * - Style: Row View (Sentence/Word), Highlight (ON/OFF background-only locked to WORD level
  *          + existing UnifiedColorButton + Background arrow popup for Radius & Size)
  * - Color: Text Color, Shadow, Stroke — each with independent ON/OFF toggle + anchored floating popover
  *          opened strictly when tapping the row label/arrow (NOT when toggling the switch).
+ * - Emoji: Single ON/OFF toggle. Word-level emojis are always generated in the background.
  */
 @Composable
 fun CaptionStyleControlsCard(
@@ -104,7 +105,7 @@ fun CaptionStyleControlsCard(
             )
         }
 
-        // Top tabs: Style | Color
+        // Top tabs: Style | Color | Emoji
         CaptionSegmentedSelector(
             options = listOf(
                 SegmentedOption(
@@ -116,32 +117,50 @@ fun CaptionStyleControlsCard(
                     value = CaptionStyleTab.COLOR,
                     label = stringResource(R.string.caption_tab_color),
                     testTag = "caption_tab_color"
+                ),
+                SegmentedOption(
+                    value = CaptionStyleTab.EMOJI,
+                    label = stringResource(R.string.caption_tab_emoji),
+                    testTag = "caption_tab_emoji"
                 )
             ),
             selectedValue = activeTab,
             onSelect = { activeTab = it }
         )
 
-        if (activeTab == CaptionStyleTab.STYLE) {
-            StyleTabContent(
-                styleSettings = styleSettings,
-                onUpdateStyleSettings = onUpdateStyleSettings,
-                onOpenBackgroundPopup = { top, height ->
-                    anchorTopPx = top
-                    anchorHeightPx = height
-                    activePopover = CaptionPopoverTarget.BACKGROUND_RADIUS_SIZE
-                }
-            )
-        } else {
-            ColorTabContent(
-                styleSettings = styleSettings,
-                onUpdateStyleSettings = onUpdateStyleSettings,
-                onOpenPopover = { target, top, height ->
-                    anchorTopPx = top
-                    anchorHeightPx = height
-                    activePopover = target
-                }
-            )
+        when (activeTab) {
+            CaptionStyleTab.STYLE -> {
+                StyleTabContent(
+                    styleSettings = styleSettings,
+                    onUpdateStyleSettings = onUpdateStyleSettings,
+                    onOpenBackgroundPopup = { top, height ->
+                        anchorTopPx = top
+                        anchorHeightPx = height
+                        activePopover = CaptionPopoverTarget.BACKGROUND_RADIUS_SIZE
+                    }
+                )
+            }
+
+            CaptionStyleTab.COLOR -> {
+                ColorTabContent(
+                    styleSettings = styleSettings,
+                    onUpdateStyleSettings = onUpdateStyleSettings,
+                    onOpenPopover = { target, top, height ->
+                        anchorTopPx = top
+                        anchorHeightPx = height
+                        activePopover = target
+                    }
+                )
+            }
+
+            CaptionStyleTab.EMOJI -> {
+                EmojiTabContent(
+                    enabled = styleSettings.emojiEnabled,
+                    onToggle = { enabled ->
+                        onUpdateStyleSettings { it.copy(emojiEnabled = enabled) }
+                    }
+                )
+            }
         }
     }
 
@@ -250,7 +269,7 @@ private fun StyleTabContent(
             )
         }
 
-        // 2. Highlight (Background-only ON/OFF toggle + Sentence | Word | Letter + existing color picker + arrow popup)
+        // 2. Highlight (Locked to WORD level in backend; toggle + color picker + Background popup)
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -278,28 +297,6 @@ private fun StyleTabContent(
                     modifier = Modifier.testTag("caption_highlight_toggle")
                 )
             }
-
-            CaptionSegmentedSelector(
-                options = listOf(
-                    SegmentedOption(
-                        value = CaptionHighlightMode.SENTENCE,
-                        label = stringResource(R.string.caption_highlight_sentence),
-                        testTag = "caption_highlight_sentence"
-                    ),
-                    SegmentedOption(
-                        value = CaptionHighlightMode.WORD,
-                        label = stringResource(R.string.caption_highlight_word),
-                        testTag = "caption_highlight_word"
-                    ),
-                    SegmentedOption(
-                        value = CaptionHighlightMode.LETTER,
-                        label = stringResource(R.string.caption_highlight_letter),
-                        testTag = "caption_highlight_letter"
-                    )
-                ),
-                selectedValue = styleSettings.highlightMode,
-                onSelect = { mode -> onUpdateStyleSettings { it.copy(highlightMode = mode) } }
-            )
 
             // Existing color button / wheel / triangle / HEX / opacity picker style kept intact
             UnifiedColorButton(
@@ -371,6 +368,72 @@ private fun StyleTabContent(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun EmojiTabContent(
+    enabled: Boolean,
+    onToggle: (Boolean) -> Unit
+) {
+    val palette = LocalS5Palette.current
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(58.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(palette.cardRecessed)
+                .border(
+                    width = 1.dp,
+                    color = if (enabled) palette.accentBlue.copy(alpha = 0.45f) else palette.borderSubtle,
+                    shape = RoundedCornerShape(12.dp)
+                )
+                .padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = AppIcons.EffectsAndDepth.sparkle,
+                    contentDescription = null,
+                    tint = if (enabled) palette.accentBlue else palette.textSecondary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Text(
+                    text = stringResource(R.string.caption_emoji_toggle_label),
+                    color = palette.textPrimary,
+                    fontFamily = InterFont,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp
+                )
+            }
+
+            Switch(
+                checked = enabled,
+                onCheckedChange = onToggle,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = palette.onPrimaryAction,
+                    checkedTrackColor = palette.accentBlue,
+                    uncheckedThumbColor = palette.textSecondary,
+                    uncheckedTrackColor = palette.cardElevated
+                ),
+                modifier = Modifier.testTag("caption_emoji_toggle")
+            )
+        }
+
+        Text(
+            text = stringResource(R.string.caption_emoji_hint),
+            color = palette.textSecondary,
+            fontFamily = InterFont,
+            fontSize = 12.sp,
+            lineHeight = 17.sp
+        )
     }
 }
 
@@ -468,7 +531,6 @@ private fun CaptionFloatingOptionRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Clickable label & arrow area -> ALWAYS opens floating popup
         Row(
             modifier = Modifier
                 .weight(1f)
@@ -515,7 +577,6 @@ private fun CaptionFloatingOptionRow(
             )
         }
 
-        // Independent ON/OFF toggle -> strictly enables/disables effect only
         Switch(
             checked = enabled,
             onCheckedChange = onToggle,

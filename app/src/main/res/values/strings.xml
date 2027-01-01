@@ -114,9 +114,6 @@
     <string name="caption_row_sentence">Sentence</string>
     <string name="caption_row_word">Word</string>
     <string name="caption_highlight_label">Highlight</string>
-    <string name="caption_highlight_sentence">Sentence</string>
-    <string name="caption_highlight_word">Word</string>
-    <string name="caption_highlight_letter">Letter</string>
     <string name="caption_highlight_color">Highlight Color</string>
     <string name="caption_preview_title">Single-Row Preview</string>
     <string name="caption_preview_sample_badge">Sample</string>
@@ -147,4 +144,7 @@
     <string name="caption_gradient_apply">OK</string>
     <string name="caption_gradient_cancel">Cancel</string>
     <string name="caption_reset">Reset</string>
+    <string name="caption_tab_emoji">Emoji</string>
+    <string name="caption_emoji_toggle_label">Show Emojis</string>
+    <string name="caption_emoji_hint">Matching word emojis are always prepared during caption generation. Turn this ON to display each emoji beside its matching word, or OFF to hide them.</string>
 </resources>

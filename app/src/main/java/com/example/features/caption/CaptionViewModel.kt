@@ -95,12 +95,6 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
         persistStyleSettings(updated)
     }
 
-    fun updateHighlightMode(mode: CaptionHighlightMode) {
-        val updated = _uiState.value.styleSettings.copy(highlightMode = mode)
-        _uiState.update { it.copy(styleSettings = updated) }
-        persistStyleSettings(updated)
-    }
-
     fun updateHighlightColor(colorArgb: Long) {
         val updated = _uiState.value.styleSettings.copy(highlightColorArgb = colorArgb)
         _uiState.update { it.copy(styleSettings = updated) }
@@ -284,8 +278,10 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun saveSrtToUri(destinationUri: Uri) {
-        val result = (_uiState.value.processingState as? CaptionProcessingState.Success)?.result ?: return
-        if (result.srtContent.isBlank()) {
+        val state = _uiState.value
+        val result = (state.processingState as? CaptionProcessingState.Success)?.result ?: return
+        val srtOutput = SrtFormatter.formatSrt(result.segments, includeEmojis = state.styleSettings.emojiEnabled)
+        if (srtOutput.isBlank()) {
             _uiState.update { it.copy(statusMessage = "No subtitle cues to export.") }
             return
         }
@@ -293,7 +289,7 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
             val saved = withContext(Dispatchers.IO) {
                 runCatching {
                     getApplication<Application>().contentResolver.openOutputStream(destinationUri)?.use { out ->
-                        out.write(result.srtContent.toByteArray(Charsets.UTF_8))
+                        out.write(srtOutput.toByteArray(Charsets.UTF_8))
                         out.flush()
                     } ?: throw IOException("Could not open destination file for writing.")
                 }
@@ -310,11 +306,13 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun copySrtToClipboard() {
-        val result = (_uiState.value.processingState as? CaptionProcessingState.Success)?.result ?: return
-        if (result.srtContent.isBlank()) return
+        val state = _uiState.value
+        val result = (state.processingState as? CaptionProcessingState.Success)?.result ?: return
+        val srtOutput = SrtFormatter.formatSrt(result.segments, includeEmojis = state.styleSettings.emojiEnabled)
+        if (srtOutput.isBlank()) return
         val clipboard = getApplication<Application>()
             .getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-        clipboard.setPrimaryClip(ClipData.newPlainText("English SRT Captions", result.srtContent))
+        clipboard.setPrimaryClip(ClipData.newPlainText("English SRT Captions", srtOutput))
         _uiState.update { it.copy(statusMessage = "SRT copied to clipboard.") }
     }
 

@@ -20,16 +20,10 @@ enum class CaptionRowViewMode {
 }
 
 @Serializable
-enum class CaptionHighlightMode {
-    SENTENCE,
-    WORD,
-    LETTER
-}
-
-@Serializable
 enum class CaptionStyleTab {
     STYLE,
-    COLOR
+    COLOR,
+    EMOJI
 }
 
 @Serializable
@@ -57,10 +51,11 @@ data class CaptionGradientConfig(
 data class CaptionStyleSettings(
     val rowView: CaptionRowViewMode = CaptionRowViewMode.SENTENCE,
     val highlightEnabled: Boolean = true,
-    val highlightMode: CaptionHighlightMode = CaptionHighlightMode.WORD,
     val highlightColorArgb: Long = 0xFFD6FF1AL,
     val highlightRadiusPercent: Int = 28,
     val highlightSizePercent: Int = 24,
+    // Emoji tab: independent display toggle (emojis are always generated in background)
+    val emojiEnabled: Boolean = false,
     // Color tab: 1. Text Color
     val textColorEnabled: Boolean = true,
     val textColorPaintMode: CaptionPaintMode = CaptionPaintMode.COLOR,
@@ -158,7 +153,8 @@ data class CaptionSegment(
     val startMs: Long,
     val endMs: Long,
     val text: String,
-    val noSpeechProb: Float = 0f
+    val noSpeechProb: Float = 0f,
+    val wordEmojis: Map<Int, String> = emptyMap()
 )
 
 data class CaptionJobResult(

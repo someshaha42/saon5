@@ -16,7 +16,8 @@ data class TimedWord(
     val startMs: Long,
     val endMs: Long,
     val wordIndex: Int,
-    val letters: List<TimedLetter>
+    val letters: List<TimedLetter>,
+    val emoji: String? = null
 )
 
 data class TimedSentence(
@@ -43,28 +44,28 @@ data class ActiveCaptionFrame(
 )
 
 /**
- * Converts segment-level Whisper cues (or preview sample sentences) into deterministic
- * sentence-, word-, and letter-level timestamps for strict single-row sequential highlighting.
+ * Converts clean symbol-free Whisper caption cues (or preview sample sentences) into
+ * deterministic sentence- and word-level timestamps with optional word-attached emojis.
  */
 object CaptionTimingEngine {
 
-    private val sentenceSplitRegex = Regex("(?<=[.!?])\\s+")
     private val whitespaceRegex = Regex("\\s+")
 
-    private val sampleSegments = listOf(
-        CaptionSegment(index = 1, startMs = 0L, endMs = 2300L, text = "Capture every word clearly."),
-        CaptionSegment(index = 2, startMs = 2650L, endMs = 4950L, text = "Highlight moves one step.")
+    private val sampleRawSegments = listOf(
+        CaptionSegment(index = 1, startMs = 0L, endMs = 2250L, text = "Is it lovely today?"),
+        CaptionSegment(index = 2, startMs = 2650L, endMs = 4950L, text = "Win $500 right now!")
     )
 
     fun buildTimeline(segments: List<CaptionSegment>): CaptionTimeline {
         val usable = segments.filter { it.text.isNotBlank() && it.endMs > it.startMs }
         if (usable.isEmpty()) {
-            return buildFromSegments(sampleSegments, isSample = true)
+            val processedSample = CaptionTextProcessor.processRawSegments(sampleRawSegments)
+            return buildFromProcessedSegments(processedSample, isSample = true)
         }
-        return buildFromSegments(usable, isSample = false)
+        return buildFromProcessedSegments(usable, isSample = false)
     }
 
-    private fun buildFromSegments(
+    private fun buildFromProcessedSegments(
         segments: List<CaptionSegment>,
         isSample: Boolean
     ): CaptionTimeline {
@@ -72,39 +73,31 @@ object CaptionTimingEngine {
         var sentenceId = 0
 
         for (segment in segments) {
-            val cleaned = segment.text.trim().replace(whitespaceRegex, " ")
-            if (cleaned.isEmpty()) continue
+            // Ensure no punctuation slips through even if segment came from an older cache
+            val (cleanText, emojiMap) = if (segment.wordEmojis.isNotEmpty() &&
+                segment.text == CaptionTextProcessor.stripSymbols(segment.text)
+            ) {
+                segment.text.trim().replace(whitespaceRegex, " ") to segment.wordEmojis
+            } else {
+                val (cleaned, extracted) = CaptionTextProcessor.extractCleanWordsAndEmojis(segment.text)
+                val merged = if (segment.wordEmojis.isNotEmpty()) segment.wordEmojis else extracted
+                cleaned to merged
+            }
 
-            val parts = cleaned.split(sentenceSplitRegex).map { it.trim() }.filter { it.isNotEmpty() }
-            if (parts.isEmpty()) continue
-
-            val segDuration = max(120L, segment.endMs - segment.startMs)
-            val totalWeight = parts.sumOf { it.length.toDouble() }.coerceAtLeast(1.0)
-            // Insert a tiny clear gap between multiple sentences extracted from the same segment
-            val gapMs = if (parts.size > 1 && segDuration > parts.size * 350L) 140L else 0L
-            val usableDuration = (segDuration - gapMs * (parts.size - 1)).coerceAtLeast(parts.size * 80L)
-
-            var cursorMs = segment.startMs
-            parts.forEachIndexed { partIdx, partText ->
-                val partDuration = if (partIdx == parts.lastIndex) {
-                    (segment.endMs - cursorMs).coerceAtLeast(80L)
-                } else {
-                    ((partText.length.toDouble() / totalWeight) * usableDuration).roundToLong().coerceAtLeast(80L)
-                }
-                val partEnd = (cursorMs + partDuration).coerceAtMost(segment.endMs.coerceAtLeast(cursorMs + 80L))
-                val words = buildWords(partText, cursorMs, partEnd)
-                if (words.isNotEmpty()) {
-                    sentences.add(
-                        TimedSentence(
-                            id = sentenceId++,
-                            text = partText,
-                            startMs = cursorMs,
-                            endMs = partEnd,
-                            words = words
-                        )
+            if (cleanText.isEmpty()) continue
+            val startMs = segment.startMs.coerceAtLeast(0L)
+            val endMs = segment.endMs.coerceAtLeast(startMs + 120L)
+            val words = buildWords(cleanText, startMs, endMs, emojiMap)
+            if (words.isNotEmpty()) {
+                sentences.add(
+                    TimedSentence(
+                        id = sentenceId++,
+                        text = cleanText,
+                        startMs = startMs,
+                        endMs = endMs,
+                        words = words
                     )
-                }
-                cursorMs = partEnd + gapMs
+                )
             }
         }
 
@@ -119,7 +112,8 @@ object CaptionTimingEngine {
     private fun buildWords(
         sentenceText: String,
         startMs: Long,
-        endMs: Long
+        endMs: Long,
+        emojiMap: Map<Int, String>
     ): List<TimedWord> {
         val rawWords = sentenceText.split(whitespaceRegex).filter { it.isNotEmpty() }
         if (rawWords.isEmpty()) return emptyList()
@@ -151,11 +145,12 @@ object CaptionTimingEngine {
                     startMs = wordCursor,
                     endMs = wordEnd,
                     wordIndex = wordIdx,
-                    letters = letters
+                    letters = letters,
+                    emoji = emojiMap[wordIdx]
                 )
             )
             wordCursor = wordEnd
-            sentenceCharCursor += wordText.length + 1 // +1 accounts for the separating space
+            sentenceCharCursor += wordText.length + 1
         }
 
         return result

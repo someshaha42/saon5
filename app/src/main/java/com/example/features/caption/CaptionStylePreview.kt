@@ -63,9 +63,9 @@ import java.util.Locale
 /**
  * Strict single-row caption preview card with ZERO animations.
  *
- * - No fade, no pop, no scale, no blink, no bounce, and no layout shake.
- * - Highlight ONLY draws a stationary background box behind the active unit via drawBehind
- *   so surrounding words/letters never shift horizontally.
+ * - Highlight is locked strictly to WORD level in the backend (background-only via drawBehind).
+ * - Never displays punctuation or symbols.
+ * - Attaches pre-generated word emojis directly beside their matching words when emojiEnabled is ON.
  * - Renders Text Color (solid or gradient), Shadow + Outer Glow, and Stroke (solid or gradient).
  */
 @Composable
@@ -265,7 +265,6 @@ private fun SingleRowStaticCaption(
                 SingleRowSentenceRenderer(
                     sentence = sentence,
                     activeWordIndex = frame.activeWordIndex,
-                    activeLetterInWordIndex = frame.activeLetterInWordIndex,
                     styleSettings = styleSettings
                 )
             }
@@ -278,7 +277,6 @@ private fun SingleRowStaticCaption(
             } else {
                 SingleRowWordRenderer(
                     word = word,
-                    activeLetterIndex = frame.activeLetterInWordIndex,
                     styleSettings = styleSettings
                 )
             }
@@ -290,7 +288,6 @@ private fun SingleRowStaticCaption(
 private fun SingleRowSentenceRenderer(
     sentence: TimedSentence,
     activeWordIndex: Int,
-    activeLetterInWordIndex: Int,
     styleSettings: CaptionStyleSettings
 ) {
     val textMeasurer = rememberTextMeasurer()
@@ -302,19 +299,25 @@ private fun SingleRowSentenceRenderer(
     val padH = (styleSettings.highlightSizePercent.coerceIn(0, 100) * 0.14f).dp
     val padV = (styleSettings.highlightSizePercent.coerceIn(0, 100) * 0.08f).dp
 
+    val displayLineText = remember(sentence.words, styleSettings.emojiEnabled) {
+        sentence.words.joinToString(" ") { w ->
+            if (styleSettings.emojiEnabled && w.emoji != null) "${w.text} ${w.emoji}" else w.text
+        }
+    }
+
     BoxWithConstraints(
         modifier = Modifier.fillMaxWidth(),
         contentAlignment = Alignment.Center
     ) {
         val availableWidthPx = with(density) { (maxWidth - 16.dp).toPx().coerceAtLeast(1f) }
-        val fittedFontSize = remember(sentence.text, availableWidthPx, styleSettings.highlightSizePercent) {
+        val fittedFontSize = remember(displayLineText, availableWidthPx, styleSettings.highlightSizePercent) {
             val extraPadReserve = styleSettings.highlightSizePercent * 0.25f
             computeSingleRowFontSize(
-                text = sentence.text,
+                text = displayLineText,
                 maxWidthPx = (availableWidthPx - with(density) { extraPadReserve.dp.toPx() }).coerceAtLeast(40f),
                 measureTextWidth = { candidateSp ->
                     textMeasurer.measure(
-                        text = AnnotatedString(sentence.text),
+                        text = AnnotatedString(displayLineText),
                         style = TextStyle(
                             fontFamily = InterFont,
                             fontWeight = FontWeight.Bold,
@@ -343,78 +346,42 @@ private fun SingleRowSentenceRenderer(
             }
         }
 
-        val showSentenceBg = styleSettings.highlightEnabled &&
-            styleSettings.highlightMode == CaptionHighlightMode.SENTENCE
-
         Row(
-            modifier = Modifier
-                .horizontalScroll(scrollState, enabled = false)
-                .staticHighlightBackground(
-                    visible = showSentenceBg,
-                    color = highlightColor,
-                    cornerRadius = cornerRadius,
-                    padH = padH,
-                    padV = padV
-                ),
+            modifier = Modifier.horizontalScroll(scrollState, enabled = false),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            // Backend highlight mode is strictly locked to WORD level
             sentence.words.forEach { word ->
                 val isWordActive = word.wordIndex == activeWordIndex
-                when (styleSettings.highlightMode) {
-                    CaptionHighlightMode.SENTENCE -> {
+                val showEmoji = styleSettings.emojiEnabled && word.emoji != null
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Box(
+                        modifier = Modifier.staticHighlightBackground(
+                            visible = styleSettings.highlightEnabled && isWordActive,
+                            color = highlightColor,
+                            cornerRadius = cornerRadius,
+                            padH = padH,
+                            padV = padV
+                        ),
+                        contentAlignment = Alignment.Center
+                    ) {
                         StyledCaptionText(
                             text = word.text,
                             fontSize = fittedFontSize,
                             styleSettings = styleSettings
                         )
                     }
-
-                    CaptionHighlightMode.WORD -> {
-                        Box(
-                            modifier = Modifier.staticHighlightBackground(
-                                visible = styleSettings.highlightEnabled && isWordActive,
-                                color = highlightColor,
-                                cornerRadius = cornerRadius,
-                                padH = padH,
-                                padV = padV
-                            ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            StyledCaptionText(
-                                text = word.text,
-                                fontSize = fittedFontSize,
-                                styleSettings = styleSettings
-                            )
-                        }
-                    }
-
-                    CaptionHighlightMode.LETTER -> {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            word.letters.forEach { letter ->
-                                val isLetterActive = isWordActive &&
-                                    letter.indexInWord == activeLetterInWordIndex
-                                Box(
-                                    modifier = Modifier.staticHighlightBackground(
-                                        visible = styleSettings.highlightEnabled && isLetterActive,
-                                        color = highlightColor,
-                                        cornerRadius = cornerRadius.coerceAtMost(14.dp),
-                                        padH = (padH * 0.35f),
-                                        padV = (padV * 0.65f)
-                                    ),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    StyledCaptionText(
-                                        text = letter.char.toString(),
-                                        fontSize = fittedFontSize,
-                                        styleSettings = styleSettings
-                                    )
-                                }
-                            }
-                        }
+                    if (showEmoji) {
+                        Text(
+                            text = word.emoji.orEmpty(),
+                            fontSize = (fittedFontSize.value * 0.92f).sp,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                 }
             }
@@ -425,7 +392,6 @@ private fun SingleRowSentenceRenderer(
 @Composable
 private fun SingleRowWordRenderer(
     word: TimedWord,
-    activeLetterIndex: Int,
     styleSettings: CaptionStyleSettings
 ) {
     val textMeasurer = rememberTextMeasurer()
@@ -436,19 +402,21 @@ private fun SingleRowWordRenderer(
     val cornerRadius = (styleSettings.highlightRadiusPercent.coerceIn(0, 100) * 0.28f).dp
     val padH = (styleSettings.highlightSizePercent.coerceIn(0, 100) * 0.18f).dp
     val padV = (styleSettings.highlightSizePercent.coerceIn(0, 100) * 0.10f).dp
+    val showEmoji = styleSettings.emojiEnabled && word.emoji != null
+    val measureText = if (showEmoji) "${word.text} ${word.emoji}" else word.text
 
     BoxWithConstraints(
         modifier = Modifier.fillMaxWidth(),
         contentAlignment = Alignment.Center
     ) {
         val availableWidthPx = with(density) { (maxWidth - 20.dp).toPx().coerceAtLeast(1f) }
-        val fittedFontSize = remember(word.text, availableWidthPx) {
+        val fittedFontSize = remember(measureText, availableWidthPx) {
             computeSingleRowFontSize(
-                text = word.text,
+                text = measureText,
                 maxWidthPx = availableWidthPx,
                 measureTextWidth = { candidateSp ->
                     textMeasurer.measure(
-                        text = AnnotatedString(word.text),
+                        text = AnnotatedString(measureText),
                         style = TextStyle(
                             fontFamily = InterFont,
                             fontWeight = FontWeight.Bold,
@@ -463,59 +431,41 @@ private fun SingleRowWordRenderer(
             )
         }
 
-        when (styleSettings.highlightMode) {
-            CaptionHighlightMode.SENTENCE,
-            CaptionHighlightMode.WORD -> {
-                Box(
-                    modifier = Modifier.staticHighlightBackground(
-                        visible = styleSettings.highlightEnabled,
-                        color = highlightColor,
-                        cornerRadius = cornerRadius,
-                        padH = padH,
-                        padV = padV
-                    ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    StyledCaptionText(
-                        text = word.text,
-                        fontSize = fittedFontSize,
-                        styleSettings = styleSettings
-                    )
-                }
+        // Backend highlight mode is strictly locked to WORD level
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Box(
+                modifier = Modifier.staticHighlightBackground(
+                    visible = styleSettings.highlightEnabled,
+                    color = highlightColor,
+                    cornerRadius = cornerRadius,
+                    padH = padH,
+                    padV = padV
+                ),
+                contentAlignment = Alignment.Center
+            ) {
+                StyledCaptionText(
+                    text = word.text,
+                    fontSize = fittedFontSize,
+                    styleSettings = styleSettings
+                )
             }
-
-            CaptionHighlightMode.LETTER -> {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    word.letters.forEach { letter ->
-                        val isLetterActive = letter.indexInWord == activeLetterIndex
-                        Box(
-                            modifier = Modifier.staticHighlightBackground(
-                                visible = styleSettings.highlightEnabled && isLetterActive,
-                                color = highlightColor,
-                                cornerRadius = cornerRadius.coerceAtMost(16.dp),
-                                padH = (padH * 0.35f),
-                                padV = (padV * 0.65f)
-                            ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            StyledCaptionText(
-                                text = letter.char.toString(),
-                                fontSize = fittedFontSize,
-                                styleSettings = styleSettings
-                            )
-                        }
-                    }
-                }
+            if (showEmoji) {
+                Text(
+                    text = word.emoji.orEmpty(),
+                    fontSize = (fittedFontSize.value * 0.92f).sp,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
         }
     }
 }
 
 /**
- * Draws the highlight background strictly behind the element without altering its layout size.
+ * Draws the highlight background strictly behind the word without altering its layout size.
  * Guarantees zero horizontal shifting, zero shaking, zero popping, and zero animations.
  */
 private fun Modifier.staticHighlightBackground(
@@ -541,7 +491,7 @@ private fun Modifier.staticHighlightBackground(
 }
 
 /**
- * Renders a single-row text unit with the user's Color Tab settings:
+ * Renders a single-row word with the user's Color Tab settings:
  * 1. Shadow + optional Outer Glow
  * 2. Stroke (Solid Color or Gradient) strictly behind fill
  * 3. Text Fill (Solid Color or Gradient, or neutral white if Text Color toggle is OFF)

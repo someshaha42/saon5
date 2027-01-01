@@ -169,8 +169,9 @@ class WhisperCaptionEngine(
                             noSpeechProb = seg.noSpeechProb
                         )
                     }
-                    val normalized = SrtFormatter.normalizeSegments(rawSegments)
-                    val srt = SrtFormatter.formatSrt(normalized)
+                    val processed = CaptionTextProcessor.processRawSegments(rawSegments)
+                    val normalized = SrtFormatter.normalizeSegments(processed)
+                    val srt = SrtFormatter.formatSrt(normalized, includeEmojis = false)
                     onProgress(100, "Complete")
                     EngineOutcome.Success(
                         CaptionJobResult(

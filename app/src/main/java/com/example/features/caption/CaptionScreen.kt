@@ -289,7 +289,10 @@ fun CaptionScreen(
                             items = successResult.segments,
                             key = { "${it.index}_${it.startMs}_${it.endMs}" }
                         ) { segment ->
-                            CaptionSegmentRow(segment = segment)
+                            CaptionSegmentRow(
+                                segment = segment,
+                                showEmojis = state.styleSettings.emojiEnabled
+                            )
                         }
                     }
                 }
@@ -973,7 +976,10 @@ private fun CaptionResultsHeaderCard(
 }
 
 @Composable
-private fun CaptionSegmentRow(segment: CaptionSegment) {
+private fun CaptionSegmentRow(
+    segment: CaptionSegment,
+    showEmojis: Boolean
+) {
     val palette = LocalS5Palette.current
     Column(
         modifier = Modifier
@@ -1004,7 +1010,7 @@ private fun CaptionSegmentRow(segment: CaptionSegment) {
             )
         }
         Text(
-            text = segment.text,
+            text = SrtFormatter.renderSegmentText(segment, includeEmojis = showEmojis),
             color = palette.textPrimary,
             fontFamily = InterFont,
             fontSize = 14.sp,
