@@ -609,6 +609,7 @@ private fun WhisperOnnxModelsCard(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(
+                modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -623,9 +624,13 @@ private fun WhisperOnnxModelsCard(
                     color = palette.textPrimary,
                     fontFamily = InterFont,
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = 15.sp
+                    fontSize = 15.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
+
+            Spacer(Modifier.width(8.dp))
 
             Row(
                 modifier = Modifier
@@ -648,7 +653,9 @@ private fun WhisperOnnxModelsCard(
                     color = if (readyCount > 0) palette.successGreen else palette.textSecondary,
                     fontFamily = InterFont,
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = 11.sp
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }

@@ -293,6 +293,7 @@ fun AudioToolScreen(
                         canGenerateSeparation = state.canGenerateSeparation,
                         canGenerateNoiseRemove = state.canGenerateNoiseRemove,
                         canGenerateEnhanceSpeech = state.canGenerateEnhanceSpeech,
+                        canGenerateMossformerSe = state.canGenerateMossformerSe,
                         processingJob = processingJob,
                         onPickVideo = {
                             videoPicker.launch(
@@ -314,6 +315,9 @@ fun AudioToolScreen(
                         },
                         onGenerateEnhanceSpeech = {
                             AudioToolSessionManager.startGenerate(context, AudioTaskType.ENHANCE_SPEECH)
+                        },
+                        onGenerateMossformerSe = {
+                            AudioToolSessionManager.startGenerate(context, AudioTaskType.MOSSFORMER_SE)
                         }
                     )
                 }
@@ -442,12 +446,14 @@ private fun AudioInputAndGenerateCard(
     canGenerateSeparation: Boolean,
     canGenerateNoiseRemove: Boolean,
     canGenerateEnhanceSpeech: Boolean,
+    canGenerateMossformerSe: Boolean,
     processingJob: AudioJobState.Processing?,
     onPickVideo: () -> Unit,
     onOpenMusic: () -> Unit,
     onGenerateSeparation: () -> Unit,
     onGenerateNoiseRemove: () -> Unit,
-    onGenerateEnhanceSpeech: () -> Unit
+    onGenerateEnhanceSpeech: () -> Unit,
+    onGenerateMossformerSe: () -> Unit
 ) {
     val palette = LocalS5Palette.current
 
@@ -729,6 +735,33 @@ private fun AudioInputAndGenerateCard(
                 fontSize = 14.sp
             )
         }
+
+        Button(
+            onClick = onGenerateMossformerSe,
+            enabled = canGenerateMossformerSe,
+            shape = RoundedCornerShape(12.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = palette.accentBlue,
+                contentColor = palette.onPrimaryAction
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 50.dp)
+                .testTag("audio_generate_mossformer_button")
+        ) {
+            Icon(
+                imageVector = AppIcons.AudioTool.tab,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = stringResource(R.string.audio_generate_mossformer),
+                fontFamily = InterFont,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 14.sp
+            )
+        }
     }
 }
 
@@ -778,6 +811,11 @@ private fun AudioModelsCard(
             title = stringResource(R.string.audio_model_noise),
             info = manifest.noiseRemover
         )
+        HorizontalDivider(color = palette.divider)
+        ModelStatusRow(
+            title = stringResource(R.string.audio_model_mossformer),
+            info = manifest.mossformerSe
+        )
 
         if (isImporting) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -800,21 +838,14 @@ private fun AudioModelsCard(
             }
         }
 
+        val allImported = manifest.separation.isReady && manifest.noiseRemover.isReady && manifest.mossformerSe.isReady
         Button(
             onClick = onImportClick,
             enabled = !isBusy,
             shape = RoundedCornerShape(12.dp),
             colors = ButtonDefaults.buttonColors(
-                containerColor = if (manifest.separation.isReady && manifest.noiseRemover.isReady) {
-                    palette.cardElevated
-                } else {
-                    palette.accentBlue
-                },
-                contentColor = if (manifest.separation.isReady && manifest.noiseRemover.isReady) {
-                    palette.textPrimary
-                } else {
-                    palette.onPrimaryAction
-                }
+                containerColor = if (allImported) palette.cardElevated else palette.accentBlue,
+                contentColor = if (allImported) palette.textPrimary else palette.onPrimaryAction
             ),
             modifier = Modifier
                 .fillMaxWidth()

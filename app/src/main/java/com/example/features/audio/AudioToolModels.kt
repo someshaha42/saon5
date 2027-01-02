@@ -20,6 +20,16 @@ object AudioToolSpec {
     const val DPDFNET_DEFAULT_NFFT = 960
     const val DPDFNET_DEFAULT_HOP = 480
 
+    const val MOSSFORMER_FILE_NAME = "mossformer2_se_48k.onnx"
+    const val MOSSFORMER_SAMPLE_RATE = 48_000
+    const val MOSSFORMER_CHANNELS = 1
+    const val MOSSFORMER_FFT_LEN = 1920
+    const val MOSSFORMER_HOP_LEN = 384
+    const val MOSSFORMER_FREQ_BINS = 961
+    const val MOSSFORMER_MEL_BINS = 60
+    const val MOSSFORMER_FEATURE_DIM = 180
+    const val MOSSFORMER_CHUNK_SAMPLES = 192_000 // 4.0s @ 48 kHz
+
     const val EXPORT_RELATIVE_PATH = "Music/S5 Editor/Audio"
 
     val HTDEMUCS_STEM_LABELS = listOf("Drums", "Bass", "Other", "Vocals")
@@ -28,7 +38,8 @@ object AudioToolSpec {
 @Serializable
 enum class AudioModelRole {
     SEPARATION,
-    NOISE_REMOVER
+    NOISE_REMOVER,
+    MOSSFORMER_SE
 }
 
 @Serializable
@@ -41,7 +52,8 @@ enum class AudioInputSourceType {
 enum class AudioTaskType {
     SEPARATION,
     NOISE_REMOVE,
-    ENHANCE_SPEECH
+    ENHANCE_SPEECH,
+    MOSSFORMER_SE
 }
 
 @Serializable
@@ -58,7 +70,8 @@ data class AudioModelInfo(
 @Serializable
 data class AudioToolManifest(
     val separation: AudioModelInfo = AudioModelInfo(AudioModelRole.SEPARATION),
-    val noiseRemover: AudioModelInfo = AudioModelInfo(AudioModelRole.NOISE_REMOVER)
+    val noiseRemover: AudioModelInfo = AudioModelInfo(AudioModelRole.NOISE_REMOVER),
+    val mossformerSe: AudioModelInfo = AudioModelInfo(AudioModelRole.MOSSFORMER_SE)
 )
 
 data class DeviceMusicItem(
@@ -151,4 +164,7 @@ data class AudioToolSessionState(
 
     val canGenerateEnhanceSpeech: Boolean
         get() = selectedInput != null && !isBusy
+
+    val canGenerateMossformerSe: Boolean
+        get() = manifest.mossformerSe.isReady && selectedInput != null && !isBusy
 }

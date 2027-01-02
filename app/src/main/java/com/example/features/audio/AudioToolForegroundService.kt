@@ -48,6 +48,7 @@ class AudioToolForegroundService : Service() {
             AudioTaskType.SEPARATION -> "Audio Separation"
             AudioTaskType.NOISE_REMOVE -> "Noise Remover"
             AudioTaskType.ENHANCE_SPEECH -> "Enhanced Speech"
+            AudioTaskType.MOSSFORMER_SE -> "MossFormer2 SE 48K"
         }
         startForeground(NOTIFICATION_ID, buildNotification(startTitle, "Starting…", 2))
 
@@ -58,11 +59,13 @@ class AudioToolForegroundService : Service() {
                     AudioTaskType.SEPARATION -> AudioToolSpec.HTDEMUCS_SAMPLE_RATE
                     AudioTaskType.NOISE_REMOVE -> AudioToolSpec.DPDFNET_SAMPLE_RATE
                     AudioTaskType.ENHANCE_SPEECH -> AudioToolSpec.DPDFNET_SAMPLE_RATE
+                    AudioTaskType.MOSSFORMER_SE -> AudioToolSpec.MOSSFORMER_SAMPLE_RATE
                 }
                 val targetChannels = when (taskType) {
                     AudioTaskType.SEPARATION -> AudioToolSpec.HTDEMUCS_CHANNELS
                     AudioTaskType.NOISE_REMOVE -> AudioToolSpec.DPDFNET_CHANNELS
                     AudioTaskType.ENHANCE_SPEECH -> AudioToolSpec.DPDFNET_CHANNELS
+                    AudioTaskType.MOSSFORMER_SE -> AudioToolSpec.MOSSFORMER_CHANNELS
                 }
 
                 val modelFile = when (taskType) {
@@ -71,6 +74,8 @@ class AudioToolForegroundService : Service() {
                     AudioTaskType.NOISE_REMOVE -> mm.getModelFile(AudioModelRole.NOISE_REMOVER)
                         ?: throw IllegalStateException("${AudioToolModelManager.roleDisplayName(AudioModelRole.NOISE_REMOVER)} model is not imported yet.")
                     AudioTaskType.ENHANCE_SPEECH -> null // Built-in DeepFilterNet3 INT8 assets
+                    AudioTaskType.MOSSFORMER_SE -> mm.getModelFile(AudioModelRole.MOSSFORMER_SE)
+                        ?: throw IllegalStateException("${AudioToolModelManager.roleDisplayName(AudioModelRole.MOSSFORMER_SE)} model is not imported yet.")
                 }
 
                 val decodeStage = "Extracting audio (${targetRate / 1000.0} kHz)…"
@@ -126,6 +131,17 @@ class AudioToolForegroundService : Service() {
                         )
                         updateNotification(startTitle, stage, pct)
                     }
+                    AudioTaskType.MOSSFORMER_SE -> MossFormer2SeEngine().runEnhance48k(
+                        modelFile = modelFile!!,
+                        decoded = decoded,
+                        outputDir = mm.getResultsDir(),
+                        jobId = jobId
+                    ) { pct, stage, curPss, peakPss ->
+                        AudioToolSessionManager.updateProcessingProgress(
+                            jobId, taskType, pct, stage, sourceLabel, curPss, peakPss
+                        )
+                        updateNotification(startTitle, stage, pct)
+                    }
                 }
 
                 val now = System.currentTimeMillis()
@@ -150,6 +166,7 @@ class AudioToolForegroundService : Service() {
                     AudioTaskType.SEPARATION -> "Separated into ${items.size} stems (native 44.1 kHz WAV)."
                     AudioTaskType.NOISE_REMOVE -> "Noise removed (native 48 kHz WAV)."
                     AudioTaskType.ENHANCE_SPEECH -> "Speech enhanced with DeepFilterNet3 (48 kHz WAV)."
+                    AudioTaskType.MOSSFORMER_SE -> "Speech enhanced with MossFormer2-SE-48K (48 kHz WAV)."
                 }
                 AudioToolSessionManager.completeJob(applicationContext, items, banner)
             } catch (t: Throwable) {

@@ -201,6 +201,7 @@ object AudioToolSessionManager {
             AudioTaskType.SEPARATION -> current.manifest.separation.isReady
             AudioTaskType.NOISE_REMOVE -> current.manifest.noiseRemover.isReady
             AudioTaskType.ENHANCE_SPEECH -> true // Built-in DeepFilterNet3 INT8 assets
+            AudioTaskType.MOSSFORMER_SE -> current.manifest.mossformerSe.isReady
         }
         if (!requiredReady) return
         if (!isJobRunning.compareAndSet(false, true)) return
@@ -210,6 +211,7 @@ object AudioToolSessionManager {
             AudioTaskType.SEPARATION -> "Preparing Audio Separation…"
             AudioTaskType.NOISE_REMOVE -> "Preparing Noise Removal…"
             AudioTaskType.ENHANCE_SPEECH -> "Preparing Speech Enhancement…"
+            AudioTaskType.MOSSFORMER_SE -> "Preparing MossFormer2 SE 48K…"
         }
         _state.update {
             it.copy(

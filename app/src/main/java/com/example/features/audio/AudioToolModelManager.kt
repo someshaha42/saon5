@@ -15,11 +15,12 @@ import java.util.zip.ZipInputStream
 
 /**
  * Manages persistent offline storage and forgiving content-based importing for
- * both Audio models:
+ * all user-imported Audio models:
  * - Audio Separation (`htdemucs_fp16weights.onnx` or compatible HTDemucs ONNX graph)
  * - Noise Remover (`dpdfnet8_48khz_hr.onnx` or compatible DPDFNet ONNX graph)
+ * - Speech Enhancement (`MossFormer2-SE-48K-ONNX` `model.onnx` or compatible 48 kHz ONNX graph)
  *
- * Accepts either a single ZIP archive (containing both or either model at any nesting depth)
+ * Accepts either a single ZIP archive (containing any/all models at any nesting depth)
  * OR individual `.onnx`/`.bin` model files picked one by one. Does NOT enforce SHA-256 hashes,
  * strict byte sizes, or exact filenames.
  */
@@ -33,6 +34,7 @@ class AudioToolModelManager(private val context: Context) {
 
     private val storedSeparationFile = File(modelsDir, AudioToolSpec.SEPARATION_FILE_NAME)
     private val storedNoiseFile = File(modelsDir, AudioToolSpec.NOISE_REMOVER_FILE_NAME)
+    private val storedMossformerFile = File(modelsDir, AudioToolSpec.MOSSFORMER_FILE_NAME)
 
     fun getResultsDir(): File = resultsDir
 
@@ -40,6 +42,7 @@ class AudioToolModelManager(private val context: Context) {
         val target = when (role) {
             AudioModelRole.SEPARATION -> storedSeparationFile
             AudioModelRole.NOISE_REMOVER -> storedNoiseFile
+            AudioModelRole.MOSSFORMER_SE -> storedMossformerFile
         }
         return if (target.exists() && target.length() > 1024L) target else null
     }
@@ -52,6 +55,7 @@ class AudioToolModelManager(private val context: Context) {
 
         val sepValid = storedSeparationFile.exists() && storedSeparationFile.length() > 1024L
         val noiseValid = storedNoiseFile.exists() && storedNoiseFile.length() > 1024L
+        val mossValid = storedMossformerFile.exists() && storedMossformerFile.length() > 1024L
 
         return raw.copy(
             separation = if (sepValid) raw.separation.copy(
@@ -63,7 +67,12 @@ class AudioToolModelManager(private val context: Context) {
                 isReady = true,
                 storedFilePath = storedNoiseFile.absolutePath,
                 sizeBytes = storedNoiseFile.length()
-            ) else AudioModelInfo(AudioModelRole.NOISE_REMOVER)
+            ) else AudioModelInfo(AudioModelRole.NOISE_REMOVER),
+            mossformerSe = if (mossValid) raw.mossformerSe.copy(
+                isReady = true,
+                storedFilePath = storedMossformerFile.absolutePath,
+                sizeBytes = storedMossformerFile.length()
+            ) else AudioModelInfo(AudioModelRole.MOSSFORMER_SE)
         )
     }
 
@@ -154,6 +163,7 @@ class AudioToolModelManager(private val context: Context) {
                         currentManifest = when (match.role) {
                             AudioModelRole.SEPARATION -> currentManifest.copy(separation = info)
                             AudioModelRole.NOISE_REMOVER -> currentManifest.copy(noiseRemover = info)
+                            AudioModelRole.MOSSFORMER_SE -> currentManifest.copy(mossformerSe = info)
                         }
                         importedRoles.add(match.role)
                     }
@@ -162,7 +172,7 @@ class AudioToolModelManager(private val context: Context) {
                 onProgress(65, "Inspecting $displayName…")
                 val match = classifyModelFile(copiedFile, displayName)
                     ?: throw IllegalArgumentException(
-                        "Could not recognize this file as HTDemucs (Audio Separation) or DPDFNet (Noise Remover)."
+                        "Could not recognize this file as HTDemucs (Audio Separation), DPDFNet (Noise Remover), or MossFormer2-SE-48K."
                     )
                 onProgress(85, "Installing ${roleDisplayName(match.role)}…")
                 val dest = installAtomically(copiedFile, match.role)
@@ -178,13 +188,14 @@ class AudioToolModelManager(private val context: Context) {
                 currentManifest = when (match.role) {
                     AudioModelRole.SEPARATION -> currentManifest.copy(separation = info)
                     AudioModelRole.NOISE_REMOVER -> currentManifest.copy(noiseRemover = info)
+                    AudioModelRole.MOSSFORMER_SE -> currentManifest.copy(mossformerSe = info)
                 }
                 importedRoles.add(match.role)
             }
 
             if (importedRoles.isEmpty()) {
                 throw IllegalArgumentException(
-                    "No compatible Audio Separation (HTDemucs) or Noise Remover (DPDFNet) model found."
+                    "No compatible HTDemucs, DPDFNet, or MossFormer2-SE-48K ONNX model found."
                 )
             }
 
@@ -234,7 +245,21 @@ class AudioToolModelManager(private val context: Context) {
                     lowerName
                 ).lowercase(Locale.US)
 
-            // 1. HTDemucs / Audio Separation matching
+            // 1. MossFormer2-SE-48K-ONNX matching (check before size fallback since model.onnx is ~94 MB)
+            val hasMossformerName = metaBlob.contains("mossformer") || metaBlob.contains("clearvoice") ||
+                metaBlob.contains("clearervoice") || metaBlob.contains("se_48k") || metaBlob.contains("se-48k")
+            val hasMossformerShape = ins.any { inp ->
+                inp.dims.any { d -> d.numericValue == 180L } ||
+                    inp.name.lowercase(Locale.US).contains("fbank")
+            } || outs.any { out ->
+                out.dims.any { d -> d.numericValue == 961L }
+            } || (ins.any { it.name.lowercase(Locale.US).contains("feature") } &&
+                outs.any { it.name.lowercase(Locale.US).contains("mask") })
+            if (hasMossformerName || hasMossformerShape) {
+                return MatchResult(AudioModelRole.MOSSFORMER_SE, summary.shortSignature())
+            }
+
+            // 2. HTDemucs / Audio Separation matching
             val hasDemucsName = metaBlob.contains("htdemucs") || metaBlob.contains("demucs") ||
                 metaBlob.contains("stem") || metaBlob.contains("separat") ||
                 (ins.any { it.name.equals("mix", ignoreCase = true) } &&
@@ -250,7 +275,7 @@ class AudioToolModelManager(private val context: Context) {
                 return MatchResult(AudioModelRole.SEPARATION, summary.shortSignature())
             }
 
-            // 2. DPDFNet / Noise Remover matching
+            // 3. DPDFNet / Noise Remover matching
             val hasNoiseName = metaBlob.contains("dpdfnet") || metaBlob.contains("denois") ||
                 metaBlob.contains("noise") || metaBlob.contains("enhanc") ||
                 metaBlob.contains("dfnet") || metaBlob.contains("deepfilter") ||
@@ -267,7 +292,7 @@ class AudioToolModelManager(private val context: Context) {
                 return MatchResult(AudioModelRole.NOISE_REMOVER, summary.shortSignature())
             }
 
-            // 3. Broad fallback by size if it's a valid ONNX file whose name gave no hint
+            // 4. Broad fallback by size if it's a valid ONNX file whose name gave no hint
             val fallbackRole = if (file.length() > 60L * 1024L * 1024L) {
                 AudioModelRole.SEPARATION
             } else {
@@ -278,6 +303,9 @@ class AudioToolModelManager(private val context: Context) {
 
         // If streaming inspector couldn't parse (rare custom protobuf), still match by loose name
         return when {
+            lowerName.contains("mossformer") || lowerName.contains("clearvoice") ||
+                lowerName.contains("se_48k") || lowerName.contains("se-48k") ->
+                MatchResult(AudioModelRole.MOSSFORMER_SE, "ONNX (name match)")
             lowerName.contains("demucs") || lowerName.contains("stem") || lowerName.contains("sep") ->
                 MatchResult(AudioModelRole.SEPARATION, "ONNX (name match)")
             lowerName.contains("dpdf") || lowerName.contains("noise") || lowerName.contains("denois") ||
@@ -291,6 +319,7 @@ class AudioToolModelManager(private val context: Context) {
         val target = when (role) {
             AudioModelRole.SEPARATION -> storedSeparationFile
             AudioModelRole.NOISE_REMOVER -> storedNoiseFile
+            AudioModelRole.MOSSFORMER_SE -> storedMossformerFile
         }
         val tmp = File(modelsDir, "${target.name}.tmp")
         if (tmp.exists()) tmp.delete()
@@ -416,6 +445,7 @@ class AudioToolModelManager(private val context: Context) {
         fun roleDisplayName(role: AudioModelRole): String = when (role) {
             AudioModelRole.SEPARATION -> "Audio Separation"
             AudioModelRole.NOISE_REMOVER -> "Noise Remover"
+            AudioModelRole.MOSSFORMER_SE -> "MossFormer2 SE 48K"
         }
 
         fun formatSize(bytes: Long): String {
