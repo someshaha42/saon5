@@ -16,18 +16,14 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,7 +38,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.ui.icons.AppIcons
@@ -55,17 +50,15 @@ import java.util.Locale
 @Composable
 fun RemoverComponentsCard(
     manifest: RemoverManifest,
-    isBuiltInReady: Boolean,
     isImporting: Boolean,
     isBusy: Boolean,
     importProgressPercent: Int,
     importStage: String?,
     onImportClick: () -> Unit,
-    onViewNoticesClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalS5Palette.current
-    val ready = manifest.allRequiredReady || isBuiltInReady
+    val ready = manifest.allRequiredReady
     val badgeBg = if (ready) palette.successGreenSurface else palette.accentBlueSurface
     val badgeFg = if (ready) palette.successGreen else palette.accentBlue
 
@@ -91,13 +84,10 @@ fun RemoverComponentsCard(
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 15.sp
                 )
-                val subtitle = when {
-                    manifest.sourceArchiveName.isNotBlank() ->
-                        "v${manifest.version.ifBlank { RemoverSpec.EXPECTED_VERSION }} • ${manifest.sourceArchiveName}"
-                    isBuiltInReady ->
-                        "U²-NetP built-in active • Optional: import v4 ZIP"
-                    else ->
-                        "withoutBG Open Weights v4 (10.12.4) • 1 ZIP"
+                val subtitle = if (manifest.sourceArchiveName.isNotBlank()) {
+                    "v${manifest.version.ifBlank { RemoverSpec.EXPECTED_VERSION }} • ${manifest.sourceArchiveName}"
+                } else {
+                    "withoutBG Open Weights v4 • 3 ONNX models"
                 }
                 Text(
                     text = subtitle,
@@ -115,13 +105,8 @@ fun RemoverComponentsCard(
                     .background(badgeBg)
                     .padding(horizontal = 9.dp, vertical = 4.dp)
             ) {
-                val badgeText = if (manifest.allRequiredReady || !isBuiltInReady) {
-                    "${manifest.importedCount}/6 Ready"
-                } else {
-                    "Built-in Ready"
-                }
                 Text(
-                    text = badgeText,
+                    text = "${manifest.importedCount}/${RemoverComponentRole.entries.size} Ready",
                     color = badgeFg,
                     fontFamily = JetBrainsMonoFont,
                     fontWeight = FontWeight.SemiBold,
@@ -151,7 +136,7 @@ fun RemoverComponentsCard(
             }
         }
 
-        // Independent status rows for all 6 required components
+        // Independent status rows for the 3 required ONNX models
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             RemoverComponentRole.entries.forEach { role ->
                 val info = manifest.component(role)
@@ -159,60 +144,31 @@ fun RemoverComponentsCard(
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+        Button(
+            onClick = onImportClick,
+            enabled = !isBusy,
+            shape = RoundedCornerShape(12.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = palette.accentBlue,
+                contentColor = palette.onPrimaryAction
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("remover_import_model_button")
         ) {
-            Button(
-                onClick = onImportClick,
-                enabled = !isBusy,
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = palette.accentBlue,
-                    contentColor = palette.onPrimaryAction
-                ),
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 48.dp)
-                    .testTag("remover_import_model_button")
-            ) {
-                Icon(
-                    imageVector = AppIcons.Remover.importZip,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = stringResource(R.string.remover_import_model),
-                    fontFamily = InterFont,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 14.sp
-                )
-            }
-
-            if (manifest.component(RemoverComponentRole.THIRD_PARTY_NOTICES).status == ComponentImportStatus.IMPORTED) {
-                OutlinedButton(
-                    onClick = onViewNoticesClick,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("remover_view_notices_button")
-                ) {
-                    Icon(
-                        imageVector = AppIcons.Remover.notice,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = stringResource(R.string.remover_view_notices),
-                        fontFamily = InterFont,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-            }
+            Icon(
+                imageVector = AppIcons.Remover.importZip,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = stringResource(R.string.remover_import_model),
+                fontFamily = InterFont,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 14.sp
+            )
         }
     }
 }
@@ -283,7 +239,6 @@ fun RemoverResultCard(
     val branchColor = when (item.branch) {
         RemoverRouteBranch.MATTING -> palette.accentBlue
         RemoverRouteBranch.BIREFNET -> palette.effectAccent
-        RemoverRouteBranch.U2NETP -> palette.successGreen
     }
     val aspect = (item.width.toFloat() / item.height.coerceAtLeast(1).toFloat()).coerceIn(0.6f, 2.0f)
 
@@ -414,60 +369,6 @@ fun CheckerboardBackground(modifier: Modifier = Modifier) {
                     topLeft = Offset(c * cell, r * cell),
                     size = Size(cell, cell)
                 )
-            }
-        }
-    }
-}
-
-@Composable
-fun ThirdPartyNoticesDialog(
-    noticesText: String,
-    onDismiss: () -> Unit
-) {
-    val palette = LocalS5Palette.current
-    Dialog(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
-                .background(palette.cardSurface)
-                .border(1.dp, palette.borderSubtle, RoundedCornerShape(18.dp))
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Text(
-                text = "Third-party Notices",
-                color = palette.textPrimary,
-                fontFamily = InterFont,
-                fontWeight = FontWeight.Bold,
-                fontSize = 16.sp
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 160.dp, max = 380.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(palette.cardRecessed)
-                    .verticalScroll(rememberScrollState())
-                    .padding(12.dp)
-            ) {
-                Text(
-                    text = noticesText,
-                    color = palette.textSecondary,
-                    fontFamily = JetBrainsMonoFont,
-                    fontSize = 11.sp,
-                    lineHeight = 16.sp
-                )
-            }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = onDismiss) {
-                    Text(
-                        text = stringResource(R.string.done_action),
-                        color = palette.accentBlue,
-                        fontFamily = InterFont,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
             }
         }
     }

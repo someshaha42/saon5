@@ -12,16 +12,8 @@ object RemoverSpec {
     const val FILE_MATTING = "withoutbg-open-weights.onnx"
     const val FILE_BIREFNET = "birefnet-general.onnx"
     const val FILE_BACKBONE = "withoutbg-open-weights-backbone.onnx"
-    const val FILE_SIDECAR = "withoutbg-open-weights.onnx.json"
-    const val FILE_CONFIG = "config.json"
-    const val FILE_NOTICES = "THIRD_PARTY_NOTICES.md"
 
     const val GALLERY_RELATIVE_PATH = "Pictures/S5 Editor/Remover"
-
-    const val BUILTIN_U2NETP_ASSET_DIR = "remover_u2netp"
-    const val BUILTIN_U2NETP_FILE_NAME = "u2netp.onnx"
-    const val BUILTIN_U2NETP_ASSET_PATH = "$BUILTIN_U2NETP_ASSET_DIR/$BUILTIN_U2NETP_FILE_NAME"
-    const val BUILTIN_U2NETP_DIR_NAME = "remover_u2netp"
 }
 
 @Serializable
@@ -44,21 +36,6 @@ enum class RemoverComponentRole(
         displayTitle = "Shared Backbone / Router",
         canonicalFileName = RemoverSpec.FILE_BACKBONE,
         shortHint = "Produces router logits & matting features"
-    ),
-    SIDECAR_METADATA(
-        displayTitle = "Official Sidecar Metadata",
-        canonicalFileName = RemoverSpec.FILE_SIDECAR,
-        shortHint = "Tensor mapping, preprocessing & routing rules"
-    ),
-    VERSION_CONFIG(
-        displayTitle = "Official Version Configuration",
-        canonicalFileName = RemoverSpec.FILE_CONFIG,
-        shortHint = "Open Weights v4 (10.12.4) config"
-    ),
-    THIRD_PARTY_NOTICES(
-        displayTitle = "Third-party Notices",
-        canonicalFileName = RemoverSpec.FILE_NOTICES,
-        shortHint = "Open-source license attribution"
     )
 }
 
@@ -115,8 +92,7 @@ enum class RemoverMediaMode {
 @Serializable
 enum class RemoverRouteBranch(val label: String) {
     MATTING("withoutBG Matting"),
-    BIREFNET("BiRefNet General"),
-    U2NETP("U²-NetP (Built-in)")
+    BIREFNET("BiRefNet General")
 }
 
 @Serializable
@@ -189,12 +165,10 @@ data class RemoverSessionState(
     val jobState: RemoverJobState = RemoverJobState.Idle,
     val results: List<RemoverResultItem> = emptyList(),
     val statusBanner: String? = null,
-    val noticesText: String? = null,
-    val lastMeasuredMemory: RemoverMemoryStats? = null,
-    val isBuiltInReady: Boolean = false
+    val lastMeasuredMemory: RemoverMemoryStats? = null
 ) {
     val isPipelineReady: Boolean
-        get() = manifest.allRequiredReady || isBuiltInReady
+        get() = manifest.allRequiredReady
 
     val isBusy: Boolean
         get() = jobState is RemoverJobState.Importing || jobState is RemoverJobState.Processing

@@ -119,8 +119,6 @@ class WithoutBgOnnxEngine(private val context: Context) {
         backboneFile: File,
         mattingFile: File,
         birefnetFile: File,
-        sidecarFile: File?,
-        configFile: File?,
         onProgress: (percent: Int, stage: String, branch: RemoverRouteBranch?, category: String?, currentPssMb: Float, peakPssMb: Float) -> Unit
     ): InferenceOutcome {
         val startMs = System.currentTimeMillis()
@@ -133,7 +131,7 @@ class WithoutBgOnnxEngine(private val context: Context) {
             onProgress(pct, stage, branch, category, cur, mem.peakPssMb)
         }
 
-        val sidecar = WithoutBgSidecarParser.parseSidecarFile(sidecarFile, configFile)
+        val sidecar = WithoutBgSidecarParser.parseSidecarFile(null, null)
         val env = OrtEnvironment.getEnvironment()
         val threads = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 4)
 
@@ -248,9 +246,6 @@ class WithoutBgOnnxEngine(private val context: Context) {
                     onStage = { pct, msg -> report(pct, msg, selectedBranch, routedCategory) }
                 )
             }
-            RemoverRouteBranch.U2NETP -> {
-                throw IllegalStateException("U²-NetP executes via runU2NetP(), not the 3-graph router.")
-            }
         }
         // Drop intermediate feature references immediately after branch completes
         savedFeatures = emptyMap()
@@ -283,138 +278,6 @@ class WithoutBgOnnxEngine(private val context: Context) {
             elapsedMs = elapsedMs,
             memoryStats = memStats
         )
-    }
-
-    /**
-     * Executes the bundled offline U²-NetP salient object segmentation model
-     * (`input.1` [1, 3, 320, 320] ImageNet-normalized RGB -> primary sigmoid map `1959` [1, 1, 320, 320])
-     * and composites the upsampled alpha matte onto the original full-resolution bitmap.
-     */
-    fun runU2NetP(
-        sourceBitmap: Bitmap,
-        outputPngFile: File,
-        u2netpFile: File,
-        onProgress: (percent: Int, stage: String, branch: RemoverRouteBranch?, category: String?, currentPssMb: Float, peakPssMb: Float) -> Unit
-    ): InferenceOutcome {
-        val startMs = System.currentTimeMillis()
-        val mem = MemoryTracker(context)
-        val origWidth = sourceBitmap.width
-        val origHeight = sourceBitmap.height
-        val branch = RemoverRouteBranch.U2NETP
-        val category = "salient_foreground"
-
-        fun report(pct: Int, stage: String) {
-            val cur = mem.sample()
-            onProgress(pct, stage, branch, category, cur, mem.peakPssMb)
-        }
-
-        val env = OrtEnvironment.getEnvironment()
-        val threads = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 4)
-        val u2Hint = SidecarComponentHint(
-            inputNames = listOf("input.1"),
-            inputWidth = 320,
-            inputHeight = 320,
-            scale = 1f / 255f,
-            mean = floatArrayOf(0.485f, 0.456f, 0.406f),
-            std = floatArrayOf(0.229f, 0.224f, 0.225f),
-            applySigmoid = false
-        )
-
-        report(12, "Loading built-in U²-NetP model…")
-        val alphaResult: AlphaMatteResult = createLowMemorySessionOptions(threads).use { opts ->
-            env.createSession(u2netpFile.absolutePath, opts).use { session ->
-                val inputNode = resolvePrimaryImageInput(session, u2Hint.inputNames)
-                val (inW, inH) = resolveInputSpatialSize(inputNode, u2Hint, 320, 320)
-
-                report(28, "Preparing ${inW}×${inH} input tensor…")
-                val rgbData = bitmapToNchwFloatArray(
-                    bitmap = sourceBitmap,
-                    targetW = inW,
-                    targetH = inH,
-                    hint = u2Hint
-                )
-                val shape = longArrayOf(1L, 3L, inH.toLong(), inW.toLong())
-
-                OnnxTensor.createTensor(env, FloatBuffer.wrap(rgbData), shape).use { inputTensor ->
-                    report(48, "Running U²-NetP segmentation…")
-                    session.run(mapOf(inputNode.name to inputTensor)).use { outputs ->
-                        report(74, "Refining foreground alpha matte…")
-                        extractU2NetPAlphaMatte(outputs)
-                    }
-                }
-            }
-        }
-
-        System.gc()
-        report(86, "Applying full-resolution alpha matte…")
-        writeTransparentPngFullResolution(
-            sourceBitmap = sourceBitmap,
-            alphaMap = alphaResult.data,
-            alphaW = alphaResult.width,
-            alphaH = alphaResult.height,
-            outputPngFile = outputPngFile
-        )
-
-        val memStats = mem.snapshot()
-        val elapsedMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
-        report(100, "Done • ${origWidth}×${origHeight} PNG")
-
-        return InferenceOutcome(
-            outputPngFile = outputPngFile,
-            width = origWidth,
-            height = origHeight,
-            fileSizeBytes = outputPngFile.length(),
-            branch = branch,
-            routedCategory = category,
-            routeConfidence = 1f,
-            elapsedMs = elapsedMs,
-            memoryStats = memStats
-        )
-    }
-
-    private fun extractU2NetPAlphaMatte(outputs: OrtSession.Result): AlphaMatteResult {
-        // Primary fused U²-NetP side output is `1959` (first output d0, already sigmoid-activated).
-        val preferred = outputs.get("1959")
-        val target: OnnxTensor = if (preferred.isPresent && preferred.get() is OnnxTensor) {
-            preferred.get() as OnnxTensor
-        } else {
-            outputs.firstNotNullOfOrNull { entry ->
-                val t = entry.value as? OnnxTensor ?: return@firstNotNullOfOrNull null
-                val s = t.info.shape
-                if (s.size == 4 && s[1] == 1L) t else null
-            } ?: throw IllegalStateException("U²-NetP model did not emit a valid alpha map.")
-        }
-
-        val shape = target.info.shape
-        val h = shape[shape.size - 2].toInt().coerceAtLeast(1)
-        val w = shape[shape.size - 1].toInt().coerceAtLeast(1)
-        val raw = copyTensorToFloatArray(target)
-            ?: throw IllegalStateException("Unsupported U²-NetP output tensor type.")
-
-        val pixelCount = w * h
-        val alpha = if (raw.size == pixelCount) raw else raw.copyOfRange(0, minOf(raw.size, pixelCount))
-
-        var minV = Float.POSITIVE_INFINITY
-        var maxV = Float.NEGATIVE_INFINITY
-        for (v in alpha) {
-            if (v < minV) minV = v
-            if (v > maxV) maxV = v
-        }
-
-        // Standard U²-Net min-max normalization when meaningful foreground contrast exists;
-        // avoids amplifying noise when the frame has no clear foreground object.
-        val range = maxV - minV
-        if (range.isFinite() && range > 0.25f) {
-            val inv = 1f / range
-            for (i in alpha.indices) {
-                alpha[i] = ((alpha[i] - minV) * inv).coerceIn(0f, 1f)
-            }
-        } else {
-            for (i in alpha.indices) {
-                alpha[i] = alpha[i].coerceIn(0f, 1f)
-            }
-        }
-        return AlphaMatteResult(alpha, w, h)
     }
 
     private data class AlphaMatteResult(

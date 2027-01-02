@@ -106,7 +106,6 @@ fun RemoverScreen(
     }
 
     val state by RemoverSessionManager.state.collectAsStateWithLifecycle()
-    var showNoticesDialog by remember { mutableStateOf(false) }
 
     // Native Photo Picker (zero-permission)
     val photoPicker = rememberLauncherForActivityResult(
@@ -122,11 +121,11 @@ fun RemoverScreen(
         if (uri != null) RemoverSessionManager.selectVideo(context, uri)
     }
 
-    // Native Document Picker for single ZIP archive import
-    val zipPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) RemoverSessionManager.importZipArchive(context, uri)
+    // Native Document Picker for ZIP archive or direct ONNX model files
+    val modelPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) RemoverSessionManager.importModelUris(context, uris)
     }
 
     // Live frame preview strictly for the currently selected video timestamp
@@ -212,11 +211,7 @@ fun RemoverScreen(
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    text = if (state.manifest.allRequiredReady || !state.isBuiltInReady) {
-                        stringResource(R.string.remover_badge_offline)
-                    } else {
-                        stringResource(R.string.remover_badge_builtin)
-                    },
+                    text = stringResource(R.string.remover_badge_offline),
                     color = if (state.isPipelineReady) palette.successGreen else palette.textSecondary,
                     fontFamily = JetBrainsMonoFont,
                     fontWeight = FontWeight.SemiBold,
@@ -585,7 +580,7 @@ fun RemoverScreen(
                             }
                         }
 
-                        // Primary Start Generate button (enabled ONLY when all 6 files imported & media selected & idle)
+                        // Primary Start Generate button (enabled ONLY when all 3 ONNX models imported & media selected & idle)
                         Button(
                             onClick = { RemoverSessionManager.startGenerate(context) },
                             enabled = state.canStartGenerate,
@@ -615,19 +610,17 @@ fun RemoverScreen(
                     }
                 }
 
-                // Single ZIP Import & Independent 6-Component Status Card
+                // Model Import & 3-ONNX-Model Status Card
                 item(key = "components_card") {
                     RemoverComponentsCard(
                         manifest = state.manifest,
-                        isBuiltInReady = state.isBuiltInReady,
                         isImporting = importingJob != null,
                         isBusy = state.isBusy,
                         importProgressPercent = importingJob?.progressPercent ?: 0,
                         importStage = importingJob?.stage,
                         onImportClick = {
-                            zipPicker.launch(arrayOf("*/*"))
-                        },
-                        onViewNoticesClick = { showNoticesDialog = true }
+                            modelPicker.launch(arrayOf("*/*"))
+                        }
                     )
                 }
 
@@ -710,12 +703,5 @@ fun RemoverScreen(
                 onSelectTts = onSelectTtsTab
             )
         }
-    }
-
-    if (showNoticesDialog && !state.noticesText.isNullOrBlank()) {
-        ThirdPartyNoticesDialog(
-            noticesText = state.noticesText!!,
-            onDismiss = { showNoticesDialog = false }
-        )
     }
 }

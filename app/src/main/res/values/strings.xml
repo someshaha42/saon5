@@ -236,14 +236,12 @@
     <string name="nav_remover">Remover</string>
     <string name="remover_title">Remover</string>
     <string name="remover_badge_offline">v4 • 10.12.4</string>
-    <string name="remover_badge_builtin">U²-NetP • Offline</string>
     <string name="remover_all_photos">All Photos</string>
     <string name="remover_videos">Videos</string>
     <string name="remover_import_model">Import Model</string>
     <string name="remover_start_generate">Start Generate</string>
     <string name="remover_results_title">Generated Results</string>
     <string name="remover_components_title">Pipeline Components</string>
-    <string name="remover_view_notices">View Notices</string>
     <string name="remover_notification_channel">Background Remover</string>
     <string name="remover_notification_title">Remover Processing</string>
     <string name="remover_empty_preview">Select a photo or video to preview and remove its background.</string>

@@ -111,20 +111,11 @@ class RemoverForegroundService : Service() {
             val backboneFile = mgr.getComponentFile(RemoverComponentRole.BACKBONE)
             val mattingFile = mgr.getComponentFile(RemoverComponentRole.MATTING)
             val birefnetFile = mgr.getComponentFile(RemoverComponentRole.BIREFNET)
-            val sidecarFile = mgr.getComponentFile(RemoverComponentRole.SIDECAR_METADATA)
-            val configFile = mgr.getComponentFile(RemoverComponentRole.VERSION_CONFIG)
 
-            val hasWithoutBgPipeline = backboneFile != null && mattingFile != null && birefnetFile != null
-            val u2netpFile = if (!hasWithoutBgPipeline) {
-                mgr.ensureBuiltInU2NetPExtracted()
-            } else {
-                null
-            }
-
-            if (!hasWithoutBgPipeline && u2netpFile == null) {
+            if (backboneFile == null || mattingFile == null || birefnetFile == null) {
                 RemoverSessionManager.onProcessingError(
-                    "Model Unavailable",
-                    "Built-in U²-NetP model could not be extracted. You can also import the 6-file v4 ZIP archive."
+                    "Models Unavailable",
+                    "Please import all 3 required ONNX models (Shared Backbone/Router, withoutBG Matting, and BiRefNet General)."
                 )
                 return
             }
@@ -157,26 +148,14 @@ class RemoverForegroundService : Service() {
             val outPng = mgr.createOutputPngFile(jobId)
             val engine = WithoutBgOnnxEngine(applicationContext)
             val outcome = try {
-                if (hasWithoutBgPipeline) {
-                    engine.runPipeline(
-                        sourceBitmap = bitmap,
-                        outputPngFile = outPng,
-                        backboneFile = backboneFile!!,
-                        mattingFile = mattingFile!!,
-                        birefnetFile = birefnetFile!!,
-                        sidecarFile = sidecarFile,
-                        configFile = configFile
-                    ) { pct, stage, branch, category, curPss, peakPss ->
-                        updateProgress(jobId, pct, stage, mediaName, mode, branch, category, curPss, peakPss)
-                    }
-                } else {
-                    engine.runU2NetP(
-                        sourceBitmap = bitmap,
-                        outputPngFile = outPng,
-                        u2netpFile = u2netpFile!!
-                    ) { pct, stage, branch, category, curPss, peakPss ->
-                        updateProgress(jobId, pct, stage, mediaName, mode, branch, category, curPss, peakPss)
-                    }
+                engine.runPipeline(
+                    sourceBitmap = bitmap,
+                    outputPngFile = outPng,
+                    backboneFile = backboneFile,
+                    mattingFile = mattingFile,
+                    birefnetFile = birefnetFile
+                ) { pct, stage, branch, category, curPss, peakPss ->
+                    updateProgress(jobId, pct, stage, mediaName, mode, branch, category, curPss, peakPss)
                 }
             } finally {
                 bitmap.recycle()

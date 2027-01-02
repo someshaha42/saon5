@@ -5,6 +5,8 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
@@ -41,24 +43,48 @@ class RemoverModelManager(private val context: Context) {
         get() = File(resultsDir, RemoverSpec.RESULTS_META_FILE_NAME)
 
     fun loadManifest(): RemoverManifest {
+        if (!manifestFile.exists()) return RemoverManifest()
+        val rawText = runCatching { manifestFile.readText(Charsets.UTF_8) }.getOrNull() ?: return RemoverManifest()
         val raw = runCatching {
-            if (!manifestFile.exists()) return@runCatching null
-            json.decodeFromString<RemoverManifest>(manifestFile.readText(Charsets.UTF_8))
-        }.getOrNull() ?: return RemoverManifest()
-
-        // Verify every marked-IMPORTED file still exists on disk
-        val reconciled = raw.components.mapValues { (_, info) ->
-            if (info.status == ComponentImportStatus.IMPORTED) {
-                val f = info.storedFilePath?.let { File(it) }
-                if (f != null && f.exists() && f.length() > 0L) info
-                else info.copy(
-                    status = ComponentImportStatus.MISSING,
-                    errorDetail = "Stored file missing on disk"
+            json.decodeFromString<RemoverManifest>(rawText)
+        }.getOrElse {
+            // Migrate manifests saved when SIDECAR_METADATA / VERSION_CONFIG / THIRD_PARTY_NOTICES existed
+            runCatching {
+                val root = json.parseToJsonElement(rawText) as? JsonObject ?: return@runCatching null
+                val validRoleNames = RemoverComponentRole.entries.map { it.name }.toSet()
+                val rawComponents = (root["components"] as? JsonObject).orEmpty()
+                val migrated = linkedMapOf<String, ImportedComponentInfo>()
+                for ((key, value) in rawComponents) {
+                    if (key in validRoleNames) {
+                        runCatching { json.decodeFromJsonElement<ImportedComponentInfo>(value) }
+                            .getOrNull()
+                            ?.let { migrated[key] = it }
+                    }
+                }
+                RemoverManifest(
+                    version = (root["version"]?.toString()?.trim('"')) ?: "",
+                    sourceArchiveName = (root["sourceArchiveName"]?.toString()?.trim('"')) ?: "",
+                    components = migrated
                 )
-            } else {
-                info
+            }.getOrNull()
+        } ?: return RemoverManifest()
+
+        // Verify every marked-IMPORTED file still exists on disk and keep only the 3 ONNX roles
+        val validRoleNames = RemoverComponentRole.entries.map { it.name }.toSet()
+        val reconciled = raw.components
+            .filterKeys { it in validRoleNames }
+            .mapValues { (_, info) ->
+                if (info.status == ComponentImportStatus.IMPORTED) {
+                    val f = info.storedFilePath?.let { File(it) }
+                    if (f != null && f.exists() && f.length() > 0L) info
+                    else info.copy(
+                        status = ComponentImportStatus.MISSING,
+                        errorDetail = "Stored file missing on disk"
+                    )
+                } else {
+                    info
+                }
             }
-        }
         return raw.copy(components = reconciled)
     }
 
@@ -69,60 +95,17 @@ class RemoverModelManager(private val context: Context) {
         return if (file.exists() && file.length() > 0L) file else null
     }
 
-    fun readThirdPartyNotices(): String? {
-        val file = getComponentFile(RemoverComponentRole.THIRD_PARTY_NOTICES) ?: return null
-        return runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
-    }
-
-    val builtInModelDir: File
-        get() = File(context.filesDir, RemoverSpec.BUILTIN_U2NETP_DIR_NAME).apply { mkdirs() }
-
-    val builtInU2NetPFile: File
-        get() = File(builtInModelDir, RemoverSpec.BUILTIN_U2NETP_FILE_NAME)
-
-    fun hasBuiltInU2NetPAsset(): Boolean {
-        return runCatching {
-            val entries = context.assets.list(RemoverSpec.BUILTIN_U2NETP_ASSET_DIR) ?: emptyArray()
-            RemoverSpec.BUILTIN_U2NETP_FILE_NAME in entries
-        }.getOrDefault(false)
-    }
-
-    /**
-     * Copies the bundled U²-NetP ONNX model from APK assets to private app storage once,
-     * atomically via a `.tmp` file so interrupted writes never corrupt the model.
-     */
-    fun ensureBuiltInU2NetPExtracted(): File? {
-        val target = builtInU2NetPFile
-        val expectedAssetSize = runCatching {
-            context.assets.openFd(RemoverSpec.BUILTIN_U2NETP_ASSET_PATH).use { it.length }
-        }.getOrDefault(-1L)
-
-        val alreadyValid = target.exists() && target.length() > 0L &&
-            (expectedAssetSize <= 0L || target.length() == expectedAssetSize)
-        if (alreadyValid) return target
-
-        if (!hasBuiltInU2NetPAsset()) return null
-
-        val tmp = File(builtInModelDir, "${RemoverSpec.BUILTIN_U2NETP_FILE_NAME}.tmp")
-        return try {
-            context.assets.open(RemoverSpec.BUILTIN_U2NETP_ASSET_PATH).use { input ->
-                FileOutputStream(tmp).use { output ->
-                    input.copyTo(output, bufferSize = 256 * 1024)
-                }
+    fun cleanupLegacyArtifacts() {
+        runCatching {
+            File(context.filesDir, "remover_u2netp").deleteRecursively()
+            listOf(
+                "withoutbg-open-weights.onnx.json",
+                "config.json",
+                "THIRD_PARTY_NOTICES.md"
+            ).forEach { name ->
+                val f = File(modelDir, name)
+                if (f.exists()) f.delete()
             }
-            if (tmp.length() <= 0L) {
-                tmp.delete()
-                return null
-            }
-            if (target.exists()) target.delete()
-            if (!tmp.renameTo(target)) {
-                tmp.copyTo(target, overwrite = true)
-                tmp.delete()
-            }
-            if (target.exists() && target.length() > 0L) target else null
-        } catch (_: Throwable) {
-            runCatching { tmp.delete() }
-            null
         }
     }
 
@@ -147,7 +130,170 @@ class RemoverModelManager(private val context: Context) {
     }
 
     /**
-     * Imports all 6 required withoutBG Open Weights v4 files from a single user-selected
+     * Imports the 3 required withoutBG Open Weights v4 ONNX models from either
+     * a single ZIP archive or one/more selected ONNX model files.
+     */
+    fun importFromUris(
+        uris: List<Uri>,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (Int, String) -> Unit
+    ): RemoverManifest {
+        if (uris.isEmpty()) {
+            throw IOException("No files selected for import.")
+        }
+        if (uris.size == 1 && isValidZipStream(uris.first())) {
+            return importFromZipUri(uris.first(), isCancelled, onProgress)
+        }
+
+        val tmpRoot = File(context.cacheDir, "remover_import_tmp_${UUID.randomUUID()}").apply { mkdirs() }
+        val buffer = ByteArray(512 * 1024)
+        val classified = linkedMapOf<RemoverComponentRole, ImportedComponentInfo>()
+        val ignoredFiles = mutableListOf<String>()
+        val unassignedOnnx = mutableListOf<Pair<String, Pair<File, OnnxGraphInspector.OnnxGraphSummary>>>()
+        var latestManifest: RemoverManifest? = null
+
+        try {
+            uris.forEachIndexed { idx, uri ->
+                if (isCancelled()) throw InterruptedException("Import cancelled")
+                val displayName = queryDisplayName(uri)
+                val basePct = ((idx * 80) / uris.size.coerceAtLeast(1)).coerceIn(5, 80)
+                if (isValidZipStream(uri)) {
+                    latestManifest = importFromZipUri(uri, isCancelled) { pct, stage ->
+                        onProgress(pct, stage)
+                    }
+                    return@forEachIndexed
+                }
+
+                onProgress(basePct, "Reading $displayName…")
+                val tempFile = File(tmpRoot, "picked_$idx.dat")
+                var written = 0L
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(tempFile).use { out ->
+                        while (true) {
+                            if (isCancelled()) throw InterruptedException("Import cancelled")
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            out.write(buffer, 0, read)
+                            written += read
+                        }
+                    }
+                } ?: throw IOException("Unable to open $displayName.")
+
+                if (written <= 0L) {
+                    tempFile.delete()
+                    ignoredFiles.add(displayName)
+                    return@forEachIndexed
+                }
+
+                onProgress((basePct + 10).coerceAtMost(85), "Inspecting ONNX graph in $displayName…")
+                val onnxSummary = OnnxGraphInspector.inspect(tempFile)
+                if (onnxSummary == null) {
+                    tempFile.delete()
+                    ignoredFiles.add(displayName)
+                    return@forEachIndexed
+                }
+
+                when (val result = OnnxGraphInspector.classifyGraph(onnxSummary, null)) {
+                    is OnnxGraphInspector.OnnxRoleClassification.Recognized -> {
+                        if (result.role !in classified) {
+                            val dest = moveIntoModelDir(tempFile, result.role.canonicalFileName)
+                            classified[result.role] = ImportedComponentInfo(
+                                role = result.role,
+                                status = ComponentImportStatus.IMPORTED,
+                                originalEntryPath = displayName,
+                                storedFileName = dest.name,
+                                storedFilePath = dest.absolutePath,
+                                sizeBytes = dest.length(),
+                                summary = result.reason,
+                                tensorSignature = onnxSummary.shortSignature(),
+                                importedAtMillis = System.currentTimeMillis()
+                            )
+                        } else {
+                            tempFile.delete()
+                            ignoredFiles.add("$displayName (duplicate ${result.role.displayTitle})")
+                        }
+                    }
+                    is OnnxGraphInspector.OnnxRoleClassification.IgnoredOptional -> {
+                        tempFile.delete()
+                        ignoredFiles.add("$displayName (${result.reason})")
+                    }
+                    is OnnxGraphInspector.OnnxRoleClassification.Unknown -> {
+                        unassignedOnnx.add(displayName to (tempFile to onnxSummary))
+                    }
+                }
+            }
+
+            if (classified.isEmpty() && unassignedOnnx.isEmpty()) {
+                return latestManifest ?: throw IOException(
+                    "Selected file is not a valid ZIP archive or ONNX model."
+                )
+            }
+
+            val missingRoles = RemoverComponentRole.entries.filter { it !in classified }
+            if (unassignedOnnx.isNotEmpty() && missingRoles.isNotEmpty()) {
+                for ((displayName, pair) in unassignedOnnx) {
+                    val (tempFile, summary) = pair
+                    val fallbackRole = missingRoles.firstOrNull { role ->
+                        role !in classified && when (role) {
+                            RemoverComponentRole.BACKBONE -> summary.outputs.size >= 3 && summary.runtimeInputs.size == 1
+                            RemoverComponentRole.MATTING -> summary.runtimeInputs.size >= 2 && summary.outputs.isNotEmpty()
+                            RemoverComponentRole.BIREFNET -> summary.runtimeInputs.size == 1 && summary.outputs.isNotEmpty()
+                        }
+                    }
+                    if (fallbackRole != null) {
+                        val dest = moveIntoModelDir(tempFile, fallbackRole.canonicalFileName)
+                        classified[fallbackRole] = ImportedComponentInfo(
+                            role = fallbackRole,
+                            status = ComponentImportStatus.IMPORTED,
+                            originalEntryPath = displayName,
+                            storedFileName = dest.name,
+                            storedFilePath = dest.absolutePath,
+                            sizeBytes = dest.length(),
+                            summary = "Identified by ONNX tensor interface",
+                            tensorSignature = summary.shortSignature(),
+                            importedAtMillis = System.currentTimeMillis()
+                        )
+                    } else {
+                        tempFile.delete()
+                        ignoredFiles.add(displayName)
+                    }
+                }
+            }
+
+            val existing = loadManifest()
+            val merged = linkedMapOf<String, ImportedComponentInfo>()
+            for (role in RemoverComponentRole.entries) {
+                val newly = classified[role]
+                merged[role.name] = newly ?: run {
+                    val prev = existing.component(role)
+                    if (prev.status == ComponentImportStatus.IMPORTED) prev
+                    else ImportedComponentInfo(
+                        role = role,
+                        status = ComponentImportStatus.MISSING,
+                        errorDetail = "Not yet imported"
+                    )
+                }
+            }
+
+            val sourceLabel = if (uris.size == 1) queryDisplayName(uris.first()) else "${uris.size} ONNX files"
+            val manifest = RemoverManifest(
+                version = RemoverSpec.EXPECTED_VERSION,
+                sourceArchiveName = sourceLabel,
+                importedAtMillis = System.currentTimeMillis(),
+                ignoredFiles = ignoredFiles,
+                components = merged
+            )
+            onProgress(96, "Saving pipeline manifest…")
+            persistManifest(manifest)
+            onProgress(100, "Import complete (${manifest.importedCount}/${RemoverComponentRole.entries.size} ready)")
+            return manifest
+        } finally {
+            runCatching { tmpRoot.deleteRecursively() }
+        }
+    }
+
+    /**
+     * Imports the 3 required withoutBG Open Weights v4 ONNX models from a single user-selected
      * ZIP archive, regardless of ZIP filename, internal folder nesting, or entry filenames
      * (including `.bin` files containing ONNX graphs).
      */
@@ -170,13 +316,12 @@ class RemoverModelManager(private val context: Context) {
         val ignoredFiles = mutableListOf<String>()
         val classified = linkedMapOf<RemoverComponentRole, ImportedComponentInfo>()
         val sidecarTexts = mutableListOf<Pair<ExtractedEntry, String>>()
-        val textCandidates = mutableListOf<Pair<ExtractedEntry, String>>()
         val onnxCandidates = mutableListOf<Pair<ExtractedEntry, OnnxGraphInspector.OnnxGraphSummary>>()
 
         try {
             onProgress(3, "Checking ZIP archive…")
             if (!isValidZipStream(zipUri)) {
-                throw IOException("Selected file is not a valid ZIP archive. Please select a single ZIP containing the 6 pipeline files.")
+                throw IOException("Selected file is not a valid ZIP archive. Please select a ZIP or ONNX model files.")
             }
 
             onProgress(8, "Extracting archive entries…")
@@ -230,43 +375,23 @@ class RemoverModelManager(private val context: Context) {
                 throw IOException("The selected ZIP archive is empty.")
             }
 
-            // Pass 1: Identify text/JSON files first (sidecar metadata, version config, notices)
-            onProgress(60, "Inspecting metadata & notices…")
+            // Pass 1: Read optional sidecar hints in memory (not required) and inspect ONNX graphs
+            onProgress(60, "Inspecting ONNX models…")
+            var detectedVersion = RemoverSpec.EXPECTED_VERSION
             for (item in extracted) {
                 if (isCancelled()) throw InterruptedException("Import cancelled")
-                // Only probe small/medium files (< 8 MB) as UTF-8 text/JSON
+                // Optional in-memory probe for small/medium UTF-8 JSON/text files
                 if (item.sizeBytes <= 8L * 1024L * 1024L && isLikelyUtf8Text(item.tempFile)) {
                     val content = runCatching { item.tempFile.readText(Charsets.UTF_8) }.getOrNull()
                     if (!content.isNullOrBlank()) {
                         val jsonObj = WithoutBgSidecarParser.tryParseJsonObject(content)
-                        when {
-                            jsonObj != null && WithoutBgSidecarParser.isSidecarMetadataJson(jsonObj) -> {
-                                sidecarTexts.add(item to content)
-                            }
-                            jsonObj != null && WithoutBgSidecarParser.isVersionConfigJson(jsonObj) -> {
-                                val parsed = WithoutBgSidecarParser.parseVersionConfig(jsonObj)
-                                if (RemoverComponentRole.VERSION_CONFIG !in classified) {
-                                    val dest = moveIntoModelDir(item.tempFile, RemoverSpec.FILE_CONFIG)
-                                    classified[RemoverComponentRole.VERSION_CONFIG] = ImportedComponentInfo(
-                                        role = RemoverComponentRole.VERSION_CONFIG,
-                                        status = ComponentImportStatus.IMPORTED,
-                                        originalEntryPath = item.entryPath,
-                                        storedFileName = dest.name,
-                                        storedFilePath = dest.absolutePath,
-                                        sizeBytes = dest.length(),
-                                        summary = parsed.summary,
-                                        importedAtMillis = System.currentTimeMillis()
-                                    )
-                                } else {
-                                    ignoredFiles.add(item.entryPath)
-                                }
-                            }
-                            WithoutBgSidecarParser.isThirdPartyNoticesText(content) -> {
-                                textCandidates.add(item to content)
-                            }
-                            else -> {
-                                textCandidates.add(item to content)
-                            }
+                        if (jsonObj != null && WithoutBgSidecarParser.isSidecarMetadataJson(jsonObj)) {
+                            sidecarTexts.add(item to content)
+                        } else if (jsonObj != null && WithoutBgSidecarParser.isVersionConfigJson(jsonObj)) {
+                            detectedVersion = WithoutBgSidecarParser.parseVersionConfig(jsonObj).version
+                            ignoredFiles.add(item.entryPath)
+                        } else {
+                            ignoredFiles.add(item.entryPath)
                         }
                         continue
                     }
@@ -282,59 +407,24 @@ class RemoverModelManager(private val context: Context) {
                 }
             }
 
-            // Pick best sidecar metadata JSON (prefer the one with richer router/model metadata)
+            // Use optional sidecar JSON in-memory only to aid ONNX role detection if present
             var sidecarHints: SidecarRoleHints? = null
-            var detectedVersion = RemoverSpec.EXPECTED_VERSION
             if (sidecarTexts.isNotEmpty()) {
                 val best = sidecarTexts.maxByOrNull { (_, text) ->
                     val obj = WithoutBgSidecarParser.tryParseJsonObject(text)
-                    val score = (if (text.contains("router", true)) 3 else 0) +
+                    (if (text.contains("router", true)) 3 else 0) +
                         (if (text.contains("birefnet", true)) 2 else 0) +
                         (if (text.contains("matting", true)) 2 else 0) +
                         (if (text.contains("backbone", true)) 2 else 0) +
                         (obj?.size ?: 0)
-                    score
                 }!!
                 val obj = WithoutBgSidecarParser.tryParseJsonObject(best.second)
                 if (obj != null) {
                     val parsedSidecar = WithoutBgSidecarParser.parseSidecarObject(obj)
                     sidecarHints = parsedSidecar.toRoleHints()
                     detectedVersion = parsedSidecar.version
-                    val dest = moveIntoModelDir(best.first.tempFile, RemoverSpec.FILE_SIDECAR)
-                    classified[RemoverComponentRole.SIDECAR_METADATA] = ImportedComponentInfo(
-                        role = RemoverComponentRole.SIDECAR_METADATA,
-                        status = ComponentImportStatus.IMPORTED,
-                        originalEntryPath = best.first.entryPath,
-                        storedFileName = dest.name,
-                        storedFilePath = dest.absolutePath,
-                        sizeBytes = dest.length(),
-                        summary = parsedSidecar.rawSummary,
-                        importedAtMillis = System.currentTimeMillis()
-                    )
                 }
-                sidecarTexts.filter { it.first != best.first }.forEach { ignoredFiles.add(it.first.entryPath) }
-            }
-
-            // Pick Third-party Notices from text candidates
-            if (textCandidates.isNotEmpty()) {
-                val noticesCandidate = textCandidates.firstOrNull { (_, txt) ->
-                    WithoutBgSidecarParser.isThirdPartyNoticesText(txt)
-                }
-                if (noticesCandidate != null) {
-                    val dest = moveIntoModelDir(noticesCandidate.first.tempFile, RemoverSpec.FILE_NOTICES)
-                    val lineCount = noticesCandidate.second.lineSequence().count()
-                    classified[RemoverComponentRole.THIRD_PARTY_NOTICES] = ImportedComponentInfo(
-                        role = RemoverComponentRole.THIRD_PARTY_NOTICES,
-                        status = ComponentImportStatus.IMPORTED,
-                        originalEntryPath = noticesCandidate.first.entryPath,
-                        storedFileName = dest.name,
-                        storedFilePath = dest.absolutePath,
-                        sizeBytes = dest.length(),
-                        summary = "$lineCount lines • license notices retained",
-                        importedAtMillis = System.currentTimeMillis()
-                    )
-                }
-                textCandidates.filter { it != noticesCandidate }.forEach { ignoredFiles.add(it.first.entryPath) }
+                sidecarTexts.forEach { ignoredFiles.add(it.first.entryPath) }
             }
 
             // Pass 2: Classify all ONNX graphs by actual internal architecture & tensor interfaces
@@ -385,7 +475,6 @@ class RemoverModelManager(private val context: Context) {
                             RemoverComponentRole.BACKBONE -> summary.outputs.size >= 3 && summary.runtimeInputs.size == 1
                             RemoverComponentRole.MATTING -> summary.runtimeInputs.size >= 2 && summary.outputs.isNotEmpty()
                             RemoverComponentRole.BIREFNET -> summary.runtimeInputs.size == 1 && summary.outputs.isNotEmpty()
-                            else -> false
                         }
                     }
                     if (fallbackRole != null) {
@@ -407,7 +496,7 @@ class RemoverModelManager(private val context: Context) {
                 }
             }
 
-            // Build complete manifest with independent status for all 6 required components
+            // Build complete manifest for the 3 required ONNX models
             val existing = loadManifest()
             val merged = linkedMapOf<String, ImportedComponentInfo>()
             for (role in RemoverComponentRole.entries) {
@@ -423,13 +512,8 @@ class RemoverModelManager(private val context: Context) {
                 }
             }
 
-            val configVer = classified[RemoverComponentRole.VERSION_CONFIG]
-                ?.storedFilePath
-                ?.let { WithoutBgSidecarParser.parseVersionConfig(File(it))?.version }
-                ?: detectedVersion
-
             val manifest = RemoverManifest(
-                version = configVer,
+                version = detectedVersion,
                 sourceArchiveName = archiveDisplayName,
                 importedAtMillis = System.currentTimeMillis(),
                 ignoredFiles = ignoredFiles,
@@ -438,7 +522,7 @@ class RemoverModelManager(private val context: Context) {
 
             onProgress(96, "Saving pipeline manifest…")
             persistManifest(manifest)
-            onProgress(100, "Import complete (${manifest.importedCount}/6 ready)")
+            onProgress(100, "Import complete (${manifest.importedCount}/${RemoverComponentRole.entries.size} ready)")
             return manifest
         } finally {
             runCatching { tmpRoot.deleteRecursively() }

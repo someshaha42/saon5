@@ -49,21 +49,14 @@ object RemoverSessionManager {
         }
         if (initialized.compareAndSet(false, true)) {
             val mgr = modelManager!!
-            val hasAsset = mgr.hasBuiltInU2NetPAsset()
-            if (hasAsset) {
-                _state.update { it.copy(isBuiltInReady = true) }
-            }
             scope.launch {
+                mgr.cleanupLegacyArtifacts()
                 val manifest = mgr.loadManifest()
                 val results = mgr.loadResults()
-                val notices = mgr.readThirdPartyNotices()
-                val builtInFile = if (hasAsset) mgr.ensureBuiltInU2NetPExtracted() else null
                 _state.update {
                     it.copy(
                         manifest = manifest,
-                        results = results,
-                        noticesText = notices,
-                        isBuiltInReady = builtInFile != null
+                        results = results
                     )
                 }
             }
@@ -71,6 +64,11 @@ object RemoverSessionManager {
     }
 
     fun importZipArchive(context: Context, zipUri: Uri) {
+        importModelUris(context, listOf(zipUri))
+    }
+
+    fun importModelUris(context: Context, uris: List<Uri>) {
+        if (uris.isEmpty()) return
         val appCtx = context.applicationContext
         ensureInitialized(appCtx)
         if (!activeJobGuard.compareAndSet(false, true)) {
@@ -81,31 +79,29 @@ object RemoverSessionManager {
         val mgr = modelManager!!
         _state.update {
             it.copy(
-                jobState = RemoverJobState.Importing(progressPercent = 2, stage = "Opening ZIP archive…"),
+                jobState = RemoverJobState.Importing(progressPercent = 2, stage = "Opening selected model files…"),
                 statusBanner = null
             )
         }
 
         scope.launch {
             try {
-                val manifest = mgr.importFromZipUri(
-                    zipUri = zipUri,
+                val manifest = mgr.importFromUris(
+                    uris = uris,
                     onProgress = { pct, stage ->
                         _state.update {
                             it.copy(jobState = RemoverJobState.Importing(pct, stage))
                         }
                     }
                 )
-                val notices = mgr.readThirdPartyNotices()
                 val readyMsg = if (manifest.allRequiredReady) {
-                    "All 6 required pipeline files imported and ready."
+                    "All 3 required ONNX models imported and ready."
                 } else {
-                    "Imported ${manifest.importedCount}/6 required files. Check missing components below."
+                    "Imported ${manifest.importedCount}/3 ONNX models. Import missing models below."
                 }
                 _state.update {
                     it.copy(
                         manifest = manifest,
-                        noticesText = notices,
                         jobState = RemoverJobState.Idle,
                         statusBanner = readyMsg
                     )
@@ -115,7 +111,7 @@ object RemoverSessionManager {
                     it.copy(
                         jobState = RemoverJobState.Error(
                             title = "Model Import Failed",
-                            message = t.message ?: "Could not inspect or import the selected ZIP archive."
+                            message = t.message ?: "Could not inspect or import the selected files."
                         )
                     )
                 }
@@ -212,7 +208,7 @@ object RemoverSessionManager {
         val snap = _state.value
         val media = snap.selectedMedia
         if (!snap.isPipelineReady) {
-            _state.update { it.copy(statusBanner = "Built-in model is preparing, or import the v4 model ZIP.") }
+            _state.update { it.copy(statusBanner = "Import the 3 required ONNX models first.") }
             return false
         }
         if (media == null) {
