@@ -30,6 +30,7 @@ coilCompose = "2.7.0"
 kotlinxCoroutines = "1.10.2"
 kotlinxSerializationJson = "1.8.1"
 onnxRuntimeAndroid = "1.22.0"
+jump3r = "1.0.5"
 # Media3 removed — export uses pure Java OpenGL ES 3.2 + Android Media APIs
 
 # --- Testing ---
@@ -56,6 +57,7 @@ coil-video = { group = "io.coil-kt", name = "coil-video", version.ref = "coilCom
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "kotlinxCoroutines" }
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "kotlinxSerializationJson" }
 onnxruntime-android = { group = "com.microsoft.onnxruntime", name = "onnxruntime-android", version.ref = "onnxRuntimeAndroid" }
+jump3r = { group = "de.sciss", name = "jump3r", version.ref = "jump3r" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 
 [plugins]

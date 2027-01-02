@@ -57,6 +57,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Replay10
@@ -68,6 +69,7 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Slideshow
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Straighten
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Tune
@@ -235,5 +237,15 @@ object AppIcons {
         val start: ImageVector = Icons.Rounded.AutoAwesome
         val save: ImageVector = Icons.Rounded.Save
         val savedCheck: ImageVector = Icons.Rounded.CheckCircle
+    }
+
+    object Tts {
+        val tab: ImageVector = Icons.Rounded.RecordVoiceOver
+        val voice: ImageVector = Icons.Rounded.RecordVoiceOver
+        val stop: ImageVector = Icons.Rounded.Stop
+        val importModel: ImageVector = Icons.Rounded.FolderOpen
+        val saveMp3: ImageVector = Icons.Rounded.Save
+        val savedCheck: ImageVector = Icons.Rounded.CheckCircle
+        val modelChip: ImageVector = Icons.Rounded.Memory
     }
 }

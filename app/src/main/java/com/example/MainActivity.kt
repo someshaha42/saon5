@@ -43,6 +43,7 @@ import com.example.features.eraser.EraserScreen
 import com.example.features.panels.ProjectSettingsPanel
 import com.example.features.remover.RemoverScreen
 import com.example.features.settings.SettingsScreen
+import com.example.features.tts.TtsScreen
 import com.example.features.upscale.UpscaleScreen
 import com.example.ui.theme.S5EditorTheme
 
@@ -73,6 +74,7 @@ class MainActivity : ComponentActivity() {
             val eraserFromEditor by viewModel.eraserFromEditor.collectAsStateWithLifecycle()
             val audioFromEditor by viewModel.audioFromEditor.collectAsStateWithLifecycle()
             val upscaleFromEditor by viewModel.upscaleFromEditor.collectAsStateWithLifecycle()
+            val ttsFromEditor by viewModel.ttsFromEditor.collectAsStateWithLifecycle()
             val lifecycleOwner = LocalLifecycleOwner.current
             DisposableEffect(lifecycleOwner, viewModel) {
                 val observer = LifecycleEventObserver { _, event ->
@@ -125,7 +127,8 @@ class MainActivity : ComponentActivity() {
                                 onOpenRemover = { viewModel.openRemover() },
                                 onOpenEraser = { viewModel.openEraser() },
                                 onOpenAudio = { viewModel.openAudio() },
-                                onOpenUpscale = { viewModel.openUpscale() }
+                                onOpenUpscale = { viewModel.openUpscale() },
+                                onOpenTts = { viewModel.openTts() }
                             )
                             AnimatedVisibility(
                                 visible = state.showCreateProjectSheet,
@@ -206,6 +209,7 @@ class MainActivity : ComponentActivity() {
                             onSelectEraserTab = { viewModel.openEraser() },
                             onSelectAudioTab = { viewModel.openAudio() },
                             onSelectUpscaleTab = { viewModel.openUpscale() },
+                            onSelectTtsTab = { viewModel.openTts() },
                             onBack = { viewModel.closeCaption() },
                             onSelectLanguage = { captionViewModel.selectLanguage(it) },
                             onImportModelsZipUri = { captionViewModel.importModelsZip(it) },
@@ -240,6 +244,7 @@ class MainActivity : ComponentActivity() {
                             onSelectEraserTab = { viewModel.openEraser() },
                             onSelectAudioTab = { viewModel.openAudio() },
                             onSelectUpscaleTab = { viewModel.openUpscale() },
+                            onSelectTtsTab = { viewModel.openTts() },
                             onBack = { viewModel.closeRemover() }
                         )
                     }
@@ -254,6 +259,7 @@ class MainActivity : ComponentActivity() {
                             onSelectRemoverTab = { viewModel.openRemover() },
                             onSelectAudioTab = { viewModel.openAudio() },
                             onSelectUpscaleTab = { viewModel.openUpscale() },
+                            onSelectTtsTab = { viewModel.openTts() },
                             onBack = { viewModel.closeEraser() }
                         )
                     }
@@ -268,6 +274,7 @@ class MainActivity : ComponentActivity() {
                             onSelectRemoverTab = { viewModel.openRemover() },
                             onSelectEraserTab = { viewModel.openEraser() },
                             onSelectUpscaleTab = { viewModel.openUpscale() },
+                            onSelectTtsTab = { viewModel.openTts() },
                             onBack = { viewModel.closeAudio() }
                         )
                     }
@@ -282,7 +289,23 @@ class MainActivity : ComponentActivity() {
                             onSelectRemoverTab = { viewModel.openRemover() },
                             onSelectEraserTab = { viewModel.openEraser() },
                             onSelectAudioTab = { viewModel.openAudio() },
+                            onSelectTtsTab = { viewModel.openTts() },
                             onBack = { viewModel.closeUpscale() }
+                        )
+                    }
+                    AppRoute.TTS -> {
+                        BackHandler {
+                            viewModel.closeTts()
+                        }
+                        TtsScreen(
+                            showBottomTabBar = !ttsFromEditor,
+                            onSelectHomeTab = { viewModel.goHome() },
+                            onSelectCaptionTab = { viewModel.openCaption() },
+                            onSelectRemoverTab = { viewModel.openRemover() },
+                            onSelectEraserTab = { viewModel.openEraser() },
+                            onSelectAudioTab = { viewModel.openAudio() },
+                            onSelectUpscaleTab = { viewModel.openUpscale() },
+                            onBack = { viewModel.closeTts() }
                         )
                     }
                 }

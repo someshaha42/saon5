@@ -80,6 +80,7 @@ fun UpscaleScreen(
     onSelectRemoverTab: () -> Unit,
     onSelectEraserTab: () -> Unit,
     onSelectAudioTab: () -> Unit,
+    onSelectTtsTab: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -368,7 +369,8 @@ fun UpscaleScreen(
                 onSelectRemover = onSelectRemoverTab,
                 onSelectEraser = onSelectEraserTab,
                 onSelectAudio = onSelectAudioTab,
-                onSelectUpscale = {}
+                onSelectUpscale = {},
+                onSelectTts = onSelectTtsTab
             )
         }
     }

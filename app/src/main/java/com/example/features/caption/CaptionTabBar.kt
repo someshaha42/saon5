@@ -34,10 +34,10 @@ import com.example.ui.icons.AppIcons
 import com.example.ui.theme.InterFont
 import com.example.ui.theme.LocalS5Palette
 
-enum class PrimaryTab { HOME, CAPTION, REMOVER, ERASER, AUDIO, UPSCALE }
+enum class PrimaryTab { HOME, CAPTION, REMOVER, ERASER, AUDIO, UPSCALE, TTS }
 
 /**
- * Clean 6-tab bottom navigation bar shared by Home, Caption, Remover, Eraser, Audio, and Upscale screens.
+ * Clean 7-tab bottom navigation bar shared by Home, Caption, Remover, Eraser, Audio, Upscale, and TTS screens.
  * Matches S5 Editor's crisp flat bar aesthetic and guarantees 48.dp+ touch targets.
  */
 @Composable
@@ -49,6 +49,7 @@ fun PrimaryBottomTabBar(
     onSelectEraser: () -> Unit = {},
     onSelectAudio: () -> Unit = {},
     onSelectUpscale: () -> Unit = {},
+    onSelectTts: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val palette = LocalS5Palette.current
@@ -119,6 +120,14 @@ fun PrimaryBottomTabBar(
                 onClick = onSelectUpscale,
                 modifier = Modifier.weight(1f)
             )
+            PrimaryTabItem(
+                icon = AppIcons.Tts.tab,
+                label = stringResource(R.string.nav_tts),
+                selected = activeTab == PrimaryTab.TTS,
+                testTag = "nav_tab_tts",
+                onClick = onSelectTts,
+                modifier = Modifier.weight(1f)
+            )
         }
     }
 }
@@ -169,7 +178,7 @@ private fun PrimaryTabItem(
                 color = fg,
                 fontFamily = InterFont,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                fontSize = 9.5.sp,
+                fontSize = 8.5.sp,
                 maxLines = 1,
                 softWrap = false
             )

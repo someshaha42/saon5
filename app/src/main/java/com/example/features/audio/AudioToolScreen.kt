@@ -79,6 +79,7 @@ fun AudioToolScreen(
     onSelectRemoverTab: () -> Unit,
     onSelectEraserTab: () -> Unit,
     onSelectUpscaleTab: () -> Unit = {},
+    onSelectTtsTab: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -404,7 +405,8 @@ fun AudioToolScreen(
                 onSelectRemover = onSelectRemoverTab,
                 onSelectEraser = onSelectEraserTab,
                 onSelectAudio = {},
-                onSelectUpscale = onSelectUpscaleTab
+                onSelectUpscale = onSelectUpscaleTab,
+                onSelectTts = onSelectTtsTab
             )
         }
     }

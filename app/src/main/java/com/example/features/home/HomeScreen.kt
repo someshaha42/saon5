@@ -74,7 +74,8 @@ fun HomeScreen(
     onOpenRemover: () -> Unit = {},
     onOpenEraser: () -> Unit = {},
     onOpenAudio: () -> Unit = {},
-    onOpenUpscale: () -> Unit = {}
+    onOpenUpscale: () -> Unit = {},
+    onOpenTts: () -> Unit = {}
 ) {
     val palette = LocalS5Palette.current
     var renamingProject by remember { mutableStateOf<EditorProject?>(null) }
@@ -176,7 +177,8 @@ fun HomeScreen(
                 onSelectRemover = onOpenRemover,
                 onSelectEraser = onOpenEraser,
                 onSelectAudio = onOpenAudio,
-                onSelectUpscale = onOpenUpscale
+                onSelectUpscale = onOpenUpscale,
+                onSelectTts = onOpenTts
             )
         }
     }

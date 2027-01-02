@@ -95,6 +95,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.onnxruntime.android)
+    implementation(libs.jump3r)
 
     testImplementation(libs.junit)
     debugImplementation(libs.androidx.compose.ui.tooling)

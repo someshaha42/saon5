@@ -112,7 +112,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
 
-enum class AppRoute { HOME, EDITOR, SETTINGS, CAPTION, REMOVER, ERASER, AUDIO, UPSCALE }
+enum class AppRoute { HOME, EDITOR, SETTINGS, CAPTION, REMOVER, ERASER, AUDIO, UPSCALE, TTS }
 enum class SortOrder(val label: String) {
     DATE_MODIFIED("Date Modified"),
     NAME_AZ("Name (A-Z)"),
@@ -583,6 +583,30 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun closeUpscale() {
         val target = if (upscaleReturnRoute == AppRoute.EDITOR && _uiState.value.activeProjectId != null) {
+            AppRoute.EDITOR
+        } else {
+            AppRoute.HOME
+        }
+        _uiState.update { it.copy(route = target) }
+    }
+
+    private var ttsReturnRoute: AppRoute = AppRoute.HOME
+    private val _ttsFromEditor = MutableStateFlow(false)
+    val ttsFromEditor: StateFlow<Boolean> = _ttsFromEditor.asStateFlow()
+
+    fun openTts() {
+        stopPlayback()
+        val current = _uiState.value.route
+        if (current != AppRoute.TTS) {
+            val fromEditor = current == AppRoute.EDITOR && _uiState.value.activeProjectId != null
+            ttsReturnRoute = if (fromEditor) AppRoute.EDITOR else AppRoute.HOME
+            _ttsFromEditor.value = fromEditor
+        }
+        _uiState.update { it.copy(route = AppRoute.TTS) }
+    }
+
+    fun closeTts() {
+        val target = if (ttsReturnRoute == AppRoute.EDITOR && _uiState.value.activeProjectId != null) {
             AppRoute.EDITOR
         } else {
             AppRoute.HOME
