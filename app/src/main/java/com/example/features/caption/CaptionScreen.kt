@@ -8,6 +8,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.clickable
@@ -70,8 +72,9 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
- * Offline Caption Screen powered by pure Kotlin + ONNX Runtime CPU Whisper Small models
- * (English, Hindi, and Bengali — imported by the user as a combined ZIP or individual files).
+ * Offline Caption Screen powered by pure Kotlin + ONNX Runtime CPU models:
+ * - English: Parakeet TDT 0.6B v2 INT8 (user-imported .tar.bz2 / .zip / direct files)
+ * - Hindi: Whisper Small Hinglish (user-imported Encoder + Decoder)
  * Extracts audio directly from the currently selected VIDEO or AUDIO layer in the editor timeline.
  */
 @Composable
@@ -86,7 +89,7 @@ fun CaptionScreen(
     onSelectTtsTab: () -> Unit = {},
     onBack: () -> Unit,
     onSelectLanguage: (CaptionLanguage) -> Unit,
-    onImportModelsZipUri: (android.net.Uri) -> Unit,
+    onImportModelsUris: (List<android.net.Uri>) -> Unit,
     onImportSingleModelUri: (android.net.Uri, CaptionLanguage, WhisperOnnxPart) -> Unit,
     onCancelModelImport: () -> Unit,
     onDismissImportError: () -> Unit,
@@ -107,10 +110,10 @@ fun CaptionScreen(
     val palette = LocalS5Palette.current
     var pendingSingleSlot by remember { mutableStateOf<Pair<CaptionLanguage, WhisperOnnxPart>?>(null) }
 
-    val zipPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) onImportModelsZipUri(uri)
+    val modelsPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) onImportModelsUris(uris)
     }
 
     val singleModelPickerLauncher = rememberLauncherForActivityResult(
@@ -273,7 +276,7 @@ fun CaptionScreen(
                     )
                 }
 
-                // Card 2: 3-Language ONNX Whisper Models (ZIP import + optional individual slot import)
+                // Card 2: Offline Caption Models (Archive / multi-file import + individual slot import)
                 item(key = "model_card") {
                     WhisperOnnxModelsCard(
                         selectedLanguage = state.selectedLanguage,
@@ -281,7 +284,7 @@ fun CaptionScreen(
                         isCheckingModels = state.isCheckingModels,
                         importState = state.importState,
                         isProcessing = state.isProcessing,
-                        onImportZipClick = { zipPickerLauncher.launch(arrayOf("*/*")) },
+                        onImportModelsClick = { modelsPickerLauncher.launch(arrayOf("*/*")) },
                         onImportSingleSlotClick = { lang, part ->
                             pendingSingleSlot = lang to part
                             singleModelPickerLauncher.launch(arrayOf("*/*"))
@@ -458,11 +461,16 @@ private fun LanguageSelectorCard(
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 15.sp
             )
+            val engineHint = if (selectedLanguage == CaptionLanguage.ENGLISH) {
+                "Parakeet TDT 0.6B v2"
+            } else {
+                selectedLanguage.nativeLabel
+            }
             Text(
                 text = if (manifest.isLanguageReady(selectedLanguage)) {
-                    "${selectedLanguage.nativeLabel} • Ready offline"
+                    "$engineHint • Ready offline"
                 } else {
-                    "${selectedLanguage.nativeLabel} • Model needed"
+                    "$engineHint • Model needed"
                 },
                 color = if (manifest.isLanguageReady(selectedLanguage)) {
                     palette.successGreen
@@ -568,6 +576,7 @@ private fun LanguageSelectorCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun WhisperOnnxModelsCard(
     selectedLanguage: CaptionLanguage,
@@ -575,13 +584,14 @@ private fun WhisperOnnxModelsCard(
     isCheckingModels: Boolean,
     importState: WhisperImportState,
     isProcessing: Boolean,
-    onImportZipClick: () -> Unit,
+    onImportModelsClick: () -> Unit,
     onImportSingleSlotClick: (CaptionLanguage, WhisperOnnxPart) -> Unit,
     onCancelImport: () -> Unit,
     onDismissImportError: () -> Unit
 ) {
     val palette = LocalS5Palette.current
     val readyCount = manifest.readyLanguageCount
+    val allLanguagesReady = readyCount == CaptionLanguage.entries.size
     val isImporting = importState is WhisperImportState.Importing
 
     Column(
@@ -625,7 +635,7 @@ private fun WhisperOnnxModelsCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                if (readyCount == 3) {
+                if (allLanguagesReady) {
                     Icon(
                         imageVector = AppIcons.Common.checkCircle,
                         contentDescription = null,
@@ -669,16 +679,21 @@ private fun WhisperOnnxModelsCard(
                 )
             }
 
-            // Compact status rows for English & Hindi (Hinglish) with optional direct slot import
+            // Status & slot rows for English (Parakeet TDT 0.6B v2 INT8) and Hindi (Whisper Small Hinglish)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 CaptionLanguage.entries.forEach { lang ->
                     val isSelected = lang == selectedLanguage
-                    val encSlot = manifest.getSlot(lang, WhisperOnnxPart.ENCODER)
-                    val decSlot = manifest.getSlot(lang, WhisperOnnxPart.DECODER)
+                    val requiredParts = manifest.requiredParts(lang)
+                    val importedPartsCount = requiredParts.count { manifest.getSlot(lang, it) != null }
                     val langSize = manifest.totalSizeBytes(lang)
-                    val langReady = encSlot != null && decSlot != null
+                    val langReady = manifest.isLanguageReady(lang)
+                    val modelSubtitle = if (lang == CaptionLanguage.ENGLISH) {
+                        "Parakeet TDT 0.6B v2 INT8"
+                    } else {
+                        "Whisper Small • ${lang.nativeLabel}"
+                    }
 
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
@@ -688,60 +703,72 @@ private fun WhisperOnnxModelsCard(
                                 color = if (isSelected) palette.accentBlue.copy(alpha = 0.65f) else palette.divider,
                                 shape = RoundedCornerShape(12.dp)
                             )
-                            .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = lang.displayName,
-                                    color = palette.textPrimary,
-                                    fontFamily = InterFont,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 13.sp
-                                )
-                                if (lang != CaptionLanguage.ENGLISH) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
                                     Text(
-                                        text = lang.nativeLabel,
+                                        text = lang.displayName,
+                                        color = palette.textPrimary,
+                                        fontFamily = InterFont,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.sp
+                                    )
+                                    Text(
+                                        text = modelSubtitle,
                                         color = palette.textSecondary,
                                         fontFamily = InterFont,
-                                        fontSize = 11.sp
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
+                                Text(
+                                    text = when {
+                                        langReady -> "${WhisperOnnxModelManager.formatSizeMb(langSize)} • Ready"
+                                        importedPartsCount > 0 ->
+                                            "${WhisperOnnxModelManager.formatSizeMb(langSize)} • $importedPartsCount/${requiredParts.size} files"
+                                        else -> "Not imported"
+                                    },
+                                    color = if (langReady) palette.successGreen else palette.textMuted,
+                                    fontFamily = JetBrainsMonoFont,
+                                    fontSize = 10.sp
+                                )
                             }
-                            Text(
-                                text = when {
-                                    langReady -> "${WhisperOnnxModelManager.formatSizeMb(langSize)} • Ready"
-                                    langSize > 0L -> "${WhisperOnnxModelManager.formatSizeMb(langSize)} • Partial"
-                                    else -> "Not imported"
-                                },
-                                color = if (langReady) palette.successGreen else palette.textMuted,
-                                fontFamily = JetBrainsMonoFont,
-                                fontSize = 10.sp
-                            )
                         }
 
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            ModelPartChip(
-                                label = stringResource(R.string.caption_slot_encoder),
-                                isReady = encSlot != null,
-                                enabled = !isProcessing && !isImporting,
-                                testTag = "caption_slot_${lang.code}_enc",
-                                contentDesc = "Import ${lang.displayName} Encoder",
-                                onClick = { onImportSingleSlotClick(lang, WhisperOnnxPart.ENCODER) }
-                            )
-                            ModelPartChip(
-                                label = stringResource(R.string.caption_slot_decoder),
-                                isReady = decSlot != null,
-                                enabled = !isProcessing && !isImporting,
-                                testTag = "caption_slot_${lang.code}_dec",
-                                contentDesc = "Import ${lang.displayName} Decoder",
-                                onClick = { onImportSingleSlotClick(lang, WhisperOnnxPart.DECODER) }
-                            )
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            requiredParts.forEach { part ->
+                                val slotReady = manifest.getSlot(lang, part) != null
+                                val slotLabel = when (part) {
+                                    WhisperOnnxPart.ENCODER -> stringResource(R.string.caption_slot_encoder)
+                                    WhisperOnnxPart.ENCODER_WEIGHTS -> stringResource(R.string.caption_slot_weights)
+                                    WhisperOnnxPart.DECODER -> stringResource(R.string.caption_slot_decoder)
+                                    WhisperOnnxPart.JOINER -> stringResource(R.string.caption_slot_joiner)
+                                    WhisperOnnxPart.TOKENS -> stringResource(R.string.caption_slot_tokens)
+                                }
+                                ModelPartChip(
+                                    label = slotLabel,
+                                    isReady = slotReady,
+                                    enabled = !isProcessing && !isImporting,
+                                    testTag = "caption_slot_${lang.code}_${part.shortLabel.lowercase(Locale.US)}",
+                                    contentDesc = "Import ${lang.displayName} ${part.label}",
+                                    onClick = { onImportSingleSlotClick(lang, part) }
+                                )
+                            }
                         }
                     }
                 }
@@ -816,7 +843,7 @@ private fun WhisperOnnxModelsCard(
 
                 if (readyCount == 0) {
                     Button(
-                        onClick = onImportZipClick,
+                        onClick = onImportModelsClick,
                         enabled = !isProcessing,
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
@@ -843,7 +870,7 @@ private fun WhisperOnnxModelsCard(
                     }
                 } else {
                     OutlinedButton(
-                        onClick = onImportZipClick,
+                        onClick = onImportModelsClick,
                         enabled = !isProcessing,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
@@ -859,7 +886,7 @@ private fun WhisperOnnxModelsCard(
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = if (readyCount == 3) {
+                            text = if (allLanguagesReady) {
                                 "${stringResource(R.string.caption_replace_model)} • ${WhisperOnnxModelManager.formatSizeMb(manifest.totalSizeBytesAll)}"
                             } else {
                                 stringResource(R.string.caption_import_model)

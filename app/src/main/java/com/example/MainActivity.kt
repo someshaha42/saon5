@@ -212,7 +212,7 @@ class MainActivity : ComponentActivity() {
                             onSelectTtsTab = { viewModel.openTts() },
                             onBack = { viewModel.closeCaption() },
                             onSelectLanguage = { captionViewModel.selectLanguage(it) },
-                            onImportModelsZipUri = { captionViewModel.importModelsZip(it) },
+                            onImportModelsUris = { captionViewModel.importModelsUris(it) },
                             onImportSingleModelUri = { uri, lang, part ->
                                 captionViewModel.importSingleModel(uri, lang, part)
                             },

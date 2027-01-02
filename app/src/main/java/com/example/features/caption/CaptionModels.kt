@@ -25,9 +25,19 @@ enum class CaptionLanguage(
 }
 
 @Serializable
-enum class WhisperOnnxPart(val label: String) {
-    ENCODER("Encoder"),
-    DECODER("Decoder")
+enum class WhisperOnnxPart(val label: String, val shortLabel: String) {
+    ENCODER("Encoder", "Enc"),
+    ENCODER_WEIGHTS("Encoder Weights", "Wts"),
+    DECODER("Decoder", "Dec"),
+    JOINER("Joiner", "Join"),
+    TOKENS("Tokens", "Tok");
+
+    companion object {
+        fun requiredPartsFor(language: CaptionLanguage): List<WhisperOnnxPart> = when (language) {
+            CaptionLanguage.ENGLISH -> listOf(ENCODER, ENCODER_WEIGHTS, DECODER, JOINER, TOKENS)
+            CaptionLanguage.HINDI -> listOf(ENCODER, DECODER)
+        }
+    }
 }
 
 @Serializable
@@ -38,7 +48,8 @@ data class WhisperSlotInfo(
     val storedFileName: String,
     val filePath: String,
     val sizeBytes: Long,
-    val importedAtMillis: Long
+    val importedAtMillis: Long,
+    val requiresExternalWeights: Boolean = true
 )
 
 @Serializable
@@ -49,25 +60,42 @@ data class WhisperOnnxManifest(
         return slots[slotKey(language, part)]
     }
 
+    fun requiredParts(language: CaptionLanguage): List<WhisperOnnxPart> {
+        if (language == CaptionLanguage.HINDI) {
+            return WhisperOnnxPart.requiredPartsFor(CaptionLanguage.HINDI)
+        }
+        val encSlot = getSlot(CaptionLanguage.ENGLISH, WhisperOnnxPart.ENCODER)
+        val needsWeights = encSlot?.requiresExternalWeights ?: true
+        return if (needsWeights) {
+            WhisperOnnxPart.requiredPartsFor(CaptionLanguage.ENGLISH)
+        } else {
+            listOf(
+                WhisperOnnxPart.ENCODER,
+                WhisperOnnxPart.DECODER,
+                WhisperOnnxPart.JOINER,
+                WhisperOnnxPart.TOKENS
+            )
+        }
+    }
+
     fun isLanguageReady(language: CaptionLanguage): Boolean {
-        return getSlot(language, WhisperOnnxPart.ENCODER) != null &&
-            getSlot(language, WhisperOnnxPart.DECODER) != null
+        return requiredParts(language).all { getSlot(language, it) != null }
     }
 
     val readyLanguageCount: Int
         get() = CaptionLanguage.entries.count { isLanguageReady(it) }
 
     fun totalSizeBytes(language: CaptionLanguage): Long {
-        val enc = getSlot(language, WhisperOnnxPart.ENCODER)?.sizeBytes ?: 0L
-        val dec = getSlot(language, WhisperOnnxPart.DECODER)?.sizeBytes ?: 0L
-        return enc + dec
+        return slots.values
+            .filter { it.language == language }
+            .sumOf { it.sizeBytes }
     }
 
     val totalSizeBytesAll: Long
         get() = slots.values.sumOf { it.sizeBytes }
 
     fun missingParts(language: CaptionLanguage): List<WhisperOnnxPart> {
-        return WhisperOnnxPart.entries.filter { getSlot(language, it) == null }
+        return requiredParts(language).filter { getSlot(language, it) == null }
     }
 
     companion object {
@@ -352,8 +380,13 @@ data class CaptionUiState(
     val previewStageMetrics: CaptionPreviewStageMetrics = CaptionPreviewStageMetrics(),
     val videoExportState: ExportState = ExportState.Idle,
     val statusMessage: String? = null,
-    val engineInfo: String = "ONNX Runtime CPU (Whisper Small)"
+    val engineInfo: String = "ONNX Runtime CPU (Parakeet TDT 0.6B v2 INT8 / Whisper Small)"
 ) {
+    val activeEngineInfo: String
+        get() = when (selectedLanguage) {
+            CaptionLanguage.ENGLISH -> "ONNX Runtime CPU (Parakeet TDT 0.6B v2 INT8)"
+            CaptionLanguage.HINDI -> "ONNX Runtime CPU (Whisper Small Hinglish)"
+        }
     val isSelectedLanguageReady: Boolean
         get() = manifest.isLanguageReady(selectedLanguage)
     val isImportingModel: Boolean

@@ -64,7 +64,8 @@ object OnnxGraphInspector {
         val nodeCount: Int,
         val opTypes: Map<String, Int>,
         val metadataProps: Map<String, String>,
-        val initializerNames: Set<String>
+        val initializerNames: Set<String>,
+        val externalDataLocations: Set<String> = emptySet()
     ) {
         /** Inputs that are actual runtime inputs (excludes legacy initializers listed in graph.input). */
         val runtimeInputs: List<TensorInterface>
@@ -289,6 +290,7 @@ object OnnxGraphInspector {
         var opTypes = emptyMap<String, Int>()
         val metadataProps = linkedMapOf<String, String>()
         var initializerNames = emptySet<String>()
+        var externalDataLocations = emptySet<String>()
 
         while (!r.isAtEnd()) {
             val tag = r.readVarintOrNull() ?: break
@@ -335,6 +337,7 @@ object OnnxGraphInspector {
                     nodeCount = g.nodeCount
                     opTypes = g.opTypes
                     initializerNames = g.initializerNames
+                    externalDataLocations = g.externalDataLocations
                     sub.skipRemaining()
                 }
                 14 -> { // repeated StringStringEntryProto metadata_props
@@ -372,26 +375,29 @@ object OnnxGraphInspector {
             nodeCount = nodeCount,
             opTypes = opTypes,
             metadataProps = metadataProps,
-            initializerNames = initializerNames
+                initializerNames = initializerNames,
+                externalDataLocations = externalDataLocations
+            )
+        }
+
+        private data class ParsedGraph(
+            val name: String,
+            val inputs: List<TensorInterface>,
+            val outputs: List<TensorInterface>,
+            val nodeCount: Int,
+            val opTypes: Map<String, Int>,
+            val initializerNames: Set<String>,
+            val externalDataLocations: Set<String>
         )
-    }
 
-    private data class ParsedGraph(
-        val name: String,
-        val inputs: List<TensorInterface>,
-        val outputs: List<TensorInterface>,
-        val nodeCount: Int,
-        val opTypes: Map<String, Int>,
-        val initializerNames: Set<String>
-    )
-
-    private fun parseGraphProto(r: ProtoStreamReader): ParsedGraph {
-        var name = ""
-        val inputs = mutableListOf<TensorInterface>()
-        val outputs = mutableListOf<TensorInterface>()
-        val opTypes = hashMapOf<String, Int>()
-        val initializerNames = hashSetOf<String>()
-        var nodeCount = 0
+        private fun parseGraphProto(r: ProtoStreamReader): ParsedGraph {
+            var name = ""
+            val inputs = mutableListOf<TensorInterface>()
+            val outputs = mutableListOf<TensorInterface>()
+            val opTypes = hashMapOf<String, Int>()
+            val initializerNames = hashSetOf<String>()
+            val externalDataLocations = hashSetOf<String>()
+            var nodeCount = 0
 
         while (!r.isAtEnd()) {
             val tag = r.readVarintOrNull() ?: break
@@ -420,13 +426,14 @@ object OnnxGraphInspector {
                     if (wireType == WIRE_LEN) name = r.readStringBounded()
                     else r.skipField(wireType)
                 }
-                5 -> { // repeated TensorProto initializer (only read tensor name, skip raw_data/float_data!)
+                5 -> { // repeated TensorProto initializer (only read tensor name & external_data location, skip raw_data/float_data!)
                     if (wireType == WIRE_LEN) {
                         val len = r.readVarint()
                         if (len > 0L) {
                             val sub = r.subLimit(len)
-                            val initName = parseInitializerNameOnly(sub)
+                            val (initName, extLoc) = parseInitializerMetaOnly(sub)
                             if (!initName.isNullOrBlank()) initializerNames.add(initName)
+                            if (!extLoc.isNullOrBlank()) externalDataLocations.add(extLoc)
                             sub.skipRemaining()
                         }
                     } else {
@@ -471,7 +478,8 @@ object OnnxGraphInspector {
             outputs = outputs,
             nodeCount = nodeCount,
             opTypes = opTypes,
-            initializerNames = initializerNames
+            initializerNames = initializerNames,
+            externalDataLocations = externalDataLocations
         )
     }
 
@@ -491,20 +499,36 @@ object OnnxGraphInspector {
         return opType
     }
 
-    private fun parseInitializerNameOnly(r: ProtoStreamReader): String? {
+    private fun parseInitializerMetaOnly(r: ProtoStreamReader): Pair<String?, String?> {
         var initName: String? = null
+        var extLocation: String? = null
         while (!r.isAtEnd()) {
             val tag = r.readVarintOrNull() ?: break
             val fieldNumber = (tag ushr 3).toInt()
             val wireType = (tag and 0x7L).toInt()
-            if (fieldNumber == 8 && wireType == WIRE_LEN) { // string name = 8 in TensorProto
-                initName = r.readStringBounded(512)
-                break
-            } else {
-                if (!r.skipField(wireType)) break
+            when {
+                fieldNumber == 8 && wireType == WIRE_LEN -> { // string name = 8 in TensorProto
+                    initName = r.readStringBounded(512)
+                }
+                fieldNumber == 13 && wireType == WIRE_LEN -> { // repeated StringStringEntryProto external_data = 13
+                    val len = r.readVarint()
+                    if (len in 1L..MAX_METADATA_BYTES) {
+                        val sub = r.subLimit(len)
+                        val kv = parseStringStringEntry(sub)
+                        if (kv != null && kv.first == "location" && kv.second.isNotBlank()) {
+                            extLocation = kv.second
+                        }
+                        sub.skipRemaining()
+                    } else {
+                        r.skipBytes(len.coerceAtLeast(0L))
+                    }
+                }
+                else -> {
+                    if (!r.skipField(wireType)) break
+                }
             }
         }
-        return initName
+        return initName to extLocation
     }
 
     private fun parseStringStringEntry(r: ProtoStreamReader): Pair<String, String>? {

@@ -31,18 +31,30 @@ object CaptionTextProcessor {
     }
 
     /**
-     * Splits raw Whisper segments on sentence boundaries and strips all symbols/punctuation.
+     * Normalizes caption segments. When [preservePunctuation] is true (e.g., Parakeet TDT),
+     * capitalization and punctuation are preserved; otherwise symbols are stripped for Whisper.
      */
-    fun processRawSegments(rawSegments: List<CaptionSegment>): List<CaptionSegment> {
+    fun processRawSegments(
+        rawSegments: List<CaptionSegment>,
+        preservePunctuation: Boolean = false
+    ): List<CaptionSegment> {
         val output = mutableListOf<CaptionSegment>()
         var nextIndex = 1
 
+        fun formatText(input: String): String {
+            return if (preservePunctuation) {
+                input.replace(whitespaceRegex, " ").trim()
+            } else {
+                stripSymbols(input)
+            }
+        }
+
         for (seg in rawSegments) {
             if (seg.wordTimings.isNotEmpty()) {
-                val cleanText = stripSymbols(seg.text)
+                val cleanText = formatText(seg.text)
                 if (cleanText.isNotEmpty()) {
                     val cleanTimings = seg.wordTimings.mapNotNull { wt ->
-                        val cleanW = stripSymbols(wt.text)
+                        val cleanW = formatText(wt.text)
                         if (cleanW.isEmpty()) null else wt.copy(text = cleanW)
                     }
                     output += CaptionSegment(
@@ -79,7 +91,7 @@ object CaptionTextProcessor {
                 }
                 val partEnd = (cursorMs + partDuration).coerceAtLeast(cursorMs + 80L)
 
-                val cleanText = stripSymbols(partText)
+                val cleanText = formatText(partText)
                 if (cleanText.isNotEmpty()) {
                     output += CaptionSegment(
                         index = nextIndex++,

@@ -27,13 +27,14 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
     private val modelManager = WhisperOnnxModelManager(application.applicationContext)
     private val fontManager = CaptionFontManager(application.applicationContext)
     private val engine = WhisperOnnxEngine(application.applicationContext)
+    private val parakeetEngine = ParakeetOnnxEngine(application.applicationContext)
 
     private val _uiState = MutableStateFlow(
         CaptionUiState(
             processingState = CaptionProcessingState.Success(
                 CaptionTimingEngine.createSampleJobResult()
             ),
-            engineInfo = engine.getEngineInfo()
+            engineInfo = parakeetEngine.getEngineInfo()
         )
     )
     val uiState: StateFlow<CaptionUiState> = _uiState.asStateFlow()
@@ -190,7 +191,8 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
                 it.copy(
                     manifest = manifest,
                     selectedLanguage = savedLang,
-                    isCheckingModels = false
+                    isCheckingModels = false,
+                    engineInfo = engineInfoFor(savedLang)
                 )
             }
         }
@@ -198,9 +200,21 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
 
     fun selectLanguage(language: CaptionLanguage) {
         if (_uiState.value.selectedLanguage == language) return
-        _uiState.update { it.copy(selectedLanguage = language) }
+        _uiState.update {
+            it.copy(
+                selectedLanguage = language,
+                engineInfo = engineInfoFor(language)
+            )
+        }
         viewModelScope.launch(Dispatchers.IO) {
             modelManager.saveSelectedLanguage(language)
+        }
+    }
+
+    private fun engineInfoFor(language: CaptionLanguage): String {
+        return when (language) {
+            CaptionLanguage.ENGLISH -> parakeetEngine.getEngineInfo()
+            CaptionLanguage.HINDI -> engine.getEngineInfo()
         }
     }
 
@@ -228,7 +242,8 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun importModelsZip(uri: Uri) {
+    fun importModelsUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
         if (_uiState.value.isProcessing) {
             _uiState.update {
                 it.copy(statusMessage = "Cancel the active caption job before importing models.")
@@ -237,18 +252,20 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
         }
         if (_uiState.value.isImportingModel) return
 
+        val preferredLang = _uiState.value.selectedLanguage
         cancelImportFlag.set(false)
         importJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
-                    importState = WhisperImportState.Importing(1, "Opening archive…"),
+                    importState = WhisperImportState.Importing(1, "Opening selected files…"),
                     statusMessage = null
                 )
             }
 
             val outcome = withContext(Dispatchers.IO) {
-                modelManager.importFromZipUri(
-                    sourceUri = uri,
+                modelManager.importFromUris(
+                    uris = uris,
+                    preferredLanguage = preferredLang,
                     isCancelled = { cancelImportFlag.get() },
                     onProgress = { pct, stage ->
                         _uiState.update { current ->
@@ -263,7 +280,10 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
             }
 
             if (outcome.success) {
-                withContext(Dispatchers.IO) { engine.releaseModel() }
+                withContext(Dispatchers.IO) {
+                    engine.releaseModel()
+                    parakeetEngine.releaseModel()
+                }
                 _uiState.update {
                     it.copy(
                         manifest = outcome.manifest,
@@ -323,7 +343,10 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
             }
 
             if (outcome.success) {
-                withContext(Dispatchers.IO) { engine.releaseModel() }
+                withContext(Dispatchers.IO) {
+                    engine.releaseModel()
+                    parakeetEngine.releaseModel()
+                }
                 _uiState.update {
                     it.copy(
                         manifest = outcome.manifest,
@@ -359,13 +382,12 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
     fun startCaptioning() {
         val current = _uiState.value
         val language = current.selectedLanguage
-        val encoderFile = modelManager.getSlotFile(current.manifest, language, WhisperOnnxPart.ENCODER)
-        val decoderFile = modelManager.getSlotFile(current.manifest, language, WhisperOnnxPart.DECODER)
         val readyTarget = current.layerTarget as? CaptionLayerTarget.Ready ?: return
-        if (encoderFile == null || decoderFile == null) {
+        if (!current.manifest.isLanguageReady(language)) {
+            val missing = current.manifest.missingParts(language).joinToString(", ") { it.label }
             _uiState.update {
                 it.copy(
-                    statusMessage = "Please import ${language.displayName} Encoder & Decoder models first."
+                    statusMessage = "Please import ${language.displayName} model files first ($missing)."
                 )
             }
             return
@@ -377,37 +399,81 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
                 it.copy(
                     processingState = CaptionProcessingState.Running(
                         progress = 1,
-                        stage = "Preparing ${language.displayName} ONNX pipeline…",
+                        stage = if (language == CaptionLanguage.ENGLISH) {
+                            "Preparing Parakeet TDT 0.6B v2 INT8 pipeline…"
+                        } else {
+                            "Preparing ${language.displayName} ONNX pipeline…"
+                        },
                         sourceName = readyTarget.layerName
                     ),
                     statusMessage = null
                 )
             }
 
-            val outcome = withContext(Dispatchers.IO) {
-                engine.processLayerAudio(
-                    layerId = readyTarget.layerId,
-                    mediaUri = readyTarget.mediaUri,
-                    sourceName = readyTarget.layerName,
-                    language = language,
-                    encoderFile = encoderFile,
-                    decoderFile = decoderFile,
-                    onProgress = { pct, stage ->
-                        _uiState.update { st ->
-                            if (st.isProcessing) {
-                                st.copy(
-                                    processingState = CaptionProcessingState.Running(
-                                        progress = pct,
-                                        stage = stage,
-                                        sourceName = readyTarget.layerName
-                                    )
-                                )
-                            } else {
-                                st
-                            }
-                        }
+            val onProgressCallback: (Int, String) -> Unit = { pct, stage ->
+                _uiState.update { st ->
+                    if (st.isProcessing) {
+                        st.copy(
+                            processingState = CaptionProcessingState.Running(
+                                progress = pct,
+                                stage = stage,
+                                sourceName = readyTarget.layerName
+                            )
+                        )
+                    } else {
+                        st
                     }
-                )
+                }
+            }
+
+            val outcome = withContext(Dispatchers.IO) {
+                if (language == CaptionLanguage.ENGLISH) {
+                    engine.releaseModel()
+                    val encFile = modelManager.getSlotFile(current.manifest, CaptionLanguage.ENGLISH, WhisperOnnxPart.ENCODER)
+                    val wtsFile = modelManager.getSlotFile(current.manifest, CaptionLanguage.ENGLISH, WhisperOnnxPart.ENCODER_WEIGHTS)
+                    val decFile = modelManager.getSlotFile(current.manifest, CaptionLanguage.ENGLISH, WhisperOnnxPart.DECODER)
+                    val joinFile = modelManager.getSlotFile(current.manifest, CaptionLanguage.ENGLISH, WhisperOnnxPart.JOINER)
+                    val tokFile = modelManager.getSlotFile(current.manifest, CaptionLanguage.ENGLISH, WhisperOnnxPart.TOKENS)
+                    val ortCfg = modelManager.getParakeetOrtConfigFile()
+
+                    if (encFile == null || decFile == null || joinFile == null || tokFile == null) {
+                        WhisperOnnxEngine.EngineOutcome.Error(
+                            "English Parakeet TDT model files are incomplete. Please import them again."
+                        )
+                    } else {
+                        parakeetEngine.processLayerAudio(
+                            layerId = readyTarget.layerId,
+                            mediaUri = readyTarget.mediaUri,
+                            sourceName = readyTarget.layerName,
+                            encoderFile = encFile,
+                            encoderWeightsFile = wtsFile,
+                            decoderFile = decFile,
+                            joinerFile = joinFile,
+                            tokensFile = tokFile,
+                            ortConfigFile = ortCfg,
+                            onProgress = onProgressCallback
+                        )
+                    }
+                } else {
+                    parakeetEngine.releaseModel()
+                    val encoderFile = modelManager.getSlotFile(current.manifest, language, WhisperOnnxPart.ENCODER)
+                    val decoderFile = modelManager.getSlotFile(current.manifest, language, WhisperOnnxPart.DECODER)
+                    if (encoderFile == null || decoderFile == null) {
+                        WhisperOnnxEngine.EngineOutcome.Error(
+                            "${language.displayName} Encoder & Decoder model files are required."
+                        )
+                    } else {
+                        engine.processLayerAudio(
+                            layerId = readyTarget.layerId,
+                            mediaUri = readyTarget.mediaUri,
+                            sourceName = readyTarget.layerName,
+                            language = language,
+                            encoderFile = encoderFile,
+                            decoderFile = decoderFile,
+                            onProgress = onProgressCallback
+                        )
+                    }
+                }
             }
 
             _uiState.update { st ->
@@ -435,6 +501,7 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
 
     fun cancelCaptioning() {
         engine.requestCancel()
+        parakeetEngine.requestCancel()
         _uiState.update { st ->
             val running = st.processingState as? CaptionProcessingState.Running ?: return@update st
             st.copy(
@@ -574,10 +641,12 @@ class CaptionViewModel(application: Application) : AndroidViewModel(application)
     override fun onCleared() {
         cancelImportFlag.set(true)
         engine.requestCancel()
+        parakeetEngine.requestCancel()
         importJob?.cancel()
         captionJob?.cancel()
         videoExportJob?.cancel()
         engine.releaseModel()
+        parakeetEngine.releaseModel()
         super.onCleared()
     }
 }

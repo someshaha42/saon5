@@ -5,8 +5,12 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import com.example.features.remover.OnnxGraphInspector
 import kotlinx.serialization.json.Json
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
+import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
+import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
 import java.io.BufferedInputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.FilterInputStream
 import java.io.IOException
@@ -16,18 +20,18 @@ import java.util.zip.ZipInputStream
 import kotlin.math.roundToInt
 
 /**
- * Manages the 2 user-imported ONNX Whisper Small models (4 files total:
- * English `whisper-small.en` and Hindi `whisper-small-hinglish` — each with Encoder + Decoder)
- * in app-private storage.
+ * Manages user-imported offline caption models in app-private storage:
+ * - English: Parakeet TDT 0.6B v2 INT8 (`encoder.int8.onnx`, `encoder.int8.weights`,
+ *   `decoder.int8.onnx`, `joiner.int8.onnx`, `tokens.txt`, optional `ort.config`)
+ * - Hindi: Whisper Small Hinglish (`whisper-small-hinglish` Encoder + Decoder)
  *
  * Design guarantees:
- * - Zero SHA-256, exact filename, exact byte-size, or extension rejections.
- * - Streams directly into `filesDir/whisper_onnx/` (never `cacheDir`) with a 1 MB buffer
- *   so large combined ZIP archives import reliably on Android.
- * - Uses streaming `OnnxGraphInspector.inspect(file)` (<2 MB RAM even on large decoders)
- *   to detect Encoder vs Decoder, English (`vocab=51864`) vs Multilingual Hinglish (`vocab=51865`),
- *   merged KV-cache decoders (`use_cache_branch` / `past_key_values`), and quantized vs fp32 weights,
- *   combined with folder/path hints and sibling pairing.
+ * - Never bundles Parakeet model files in APK assets or source code.
+ * - Supports importing `.tar.bz2`, `.tbz2`, `.tar.gz`, `.tgz`, `.tar`, `.zip` archives
+ *   as well as direct multi-file or single-slot file imports from the File Manager.
+ * - Streams archives & large weight files with a 1 MB buffer directly into `filesDir`.
+ * - Inspects ONNX graphs via streaming `OnnxGraphInspector.inspect(file)` to classify
+ *   Parakeet Encoder/Decoder/Joiner, external weight filenames, and Hindi Whisper graphs.
  */
 class WhisperOnnxModelManager(private val context: Context) {
 
@@ -38,6 +42,9 @@ class WhisperOnnxModelManager(private val context: Context) {
 
     val modelsDir: File
         get() = File(context.filesDir, WhisperOnnxSpec.MODEL_DIR_NAME).apply { mkdirs() }
+
+    val parakeetDir: File
+        get() = File(modelsDir, PARAKEET_DIR_NAME).apply { mkdirs() }
 
     private val manifestFile: File
         get() = File(modelsDir, WhisperOnnxSpec.MANIFEST_FILE_NAME)
@@ -98,6 +105,11 @@ class WhisperOnnxModelManager(private val context: Context) {
         return if (file.isFile && file.length() > 0L) file else null
     }
 
+    fun getParakeetOrtConfigFile(): File? {
+        val f = File(parakeetDir, "ort.config")
+        return if (f.isFile && f.length() > 0L) f else null
+    }
+
     data class ImportOutcome(
         val success: Boolean,
         val manifest: WhisperOnnxManifest,
@@ -109,7 +121,6 @@ class WhisperOnnxModelManager(private val context: Context) {
 
     /**
      * Imports a single file directly into an explicit `(language, part)` slot.
-     * Accepts any filename/extension/size without strict verification.
      */
     fun importSingleModel(
         sourceUri: Uri,
@@ -118,13 +129,11 @@ class WhisperOnnxModelManager(private val context: Context) {
         isCancelled: () -> Boolean,
         onProgress: (Int, String) -> Unit
     ): ImportOutcome {
-        val dir = modelsDir
         val currentManifest = loadManifest()
-        val displayName = queryDisplayName(sourceUri) ?: "${language.code}_${part.name.lowercase(Locale.US)}.onnx"
+        val displayName = queryDisplayName(sourceUri) ?: defaultFileNameFor(language, part)
         val totalSize = queryFileSize(sourceUri)
-        val storedName = storedFileName(language, part)
-        val tmpFile = File(dir, "tmp_single_${System.nanoTime()}.part")
-        val targetFile = File(dir, storedName)
+        val targetDir = targetDirectoryFor(language)
+        val tmpFile = File(targetDir, "tmp_single_${System.nanoTime()}.part")
 
         try {
             onProgress(3, "Importing ${language.displayName} ${part.label}…")
@@ -137,51 +146,54 @@ class WhisperOnnxModelManager(private val context: Context) {
                     errorMessage = "Could not open the selected file."
                 )
 
-            var copied = 0L
-            var lastPct = -1
-            input.use { raw ->
-                BufferedInputStream(raw, IO_BUFFER_SIZE).use { bis ->
-                    FileOutputStream(tmpFile).use { fos ->
-                        val buf = ByteArray(IO_BUFFER_SIZE)
-                        while (true) {
-                            if (isCancelled()) throw InterruptedException("Import cancelled.")
-                            val read = bis.read(buf)
-                            if (read <= 0) break
-                            fos.write(buf, 0, read)
-                            copied += read
-                            val pct = if (totalSize > 0L) {
-                                ((copied.toDouble() / totalSize.toDouble()) * 90.0).roundToInt().coerceIn(5, 92)
-                            } else {
-                                (10 + (copied / (10L * 1024L * 1024L)).toInt() * 4).coerceAtMost(90)
-                            }
-                            if (pct != lastPct) {
-                                lastPct = pct
-                                onProgress(pct, "Copying ${language.displayName} ${part.label} (${formatSizeMb(copied)})…")
-                            }
-                        }
-                        fos.fd.sync()
-                    }
+            val copied = copyStreamToFile(
+                input = input,
+                dest = tmpFile,
+                totalSize = totalSize,
+                isCancelled = isCancelled,
+                onProgress = { pct, bytes ->
+                    onProgress(pct, "Copying ${language.displayName} ${part.label} (${formatSizeMb(bytes)})…")
                 }
-            }
+            )
 
-            if (copied < 64L) {
-                throw IOException("Selected file is empty.")
+            val minSize = if (part == WhisperOnnxPart.TOKENS) MIN_TOKENS_BYTES else MIN_ONNX_BYTES
+            if (copied < minSize) {
+                throw IOException("Selected file is too small or empty.")
             }
 
             onProgress(95, "Finalizing ${language.displayName} ${part.label}…")
+
+            val updatedSlots = currentManifest.slots.toMutableMap()
+            var requiresExtWeights = true
+            var storedName = storedFileName(language, part, expectedWeightsName = null)
+
+            if (language == CaptionLanguage.ENGLISH && part == WhisperOnnxPart.ENCODER) {
+                val summary = OnnxGraphInspector.inspect(tmpFile)
+                val extLoc = summary?.externalDataLocations?.firstOrNull()
+                requiresExtWeights = summary?.externalDataLocations?.isNotEmpty() ?: true
+                if (!extLoc.isNullOrBlank()) {
+                    // Align already-imported weights file if needed
+                    reconcileExternalWeightsName(updatedSlots, extLoc)
+                }
+            } else if (language == CaptionLanguage.ENGLISH && part == WhisperOnnxPart.ENCODER_WEIGHTS) {
+                val existingEnc = getSlotFile(currentManifest, CaptionLanguage.ENGLISH, WhisperOnnxPart.ENCODER)
+                val extLoc = existingEnc?.let { OnnxGraphInspector.inspect(it)?.externalDataLocations?.firstOrNull() }
+                storedName = storedFileName(language, part, expectedWeightsName = extLoc)
+            }
+
+            val targetFile = File(targetDir, storedName)
             moveReplace(tmpFile, targetFile)
 
-            val slotInfo = WhisperSlotInfo(
+            updatedSlots[WhisperOnnxManifest.slotKey(language, part)] = WhisperSlotInfo(
                 language = language,
                 part = part,
                 originalFileName = displayName,
                 storedFileName = storedName,
                 filePath = targetFile.absolutePath,
                 sizeBytes = copied,
-                importedAtMillis = System.currentTimeMillis()
+                importedAtMillis = System.currentTimeMillis(),
+                requiresExternalWeights = requiresExtWeights
             )
-            val updatedSlots = currentManifest.slots.toMutableMap()
-            updatedSlots[WhisperOnnxManifest.slotKey(language, part)] = slotInfo
             val updatedManifest = WhisperOnnxManifest(updatedSlots)
             saveManifest(updatedManifest)
             onProgress(100, "Saved ${language.displayName} ${part.label}.")
@@ -215,144 +227,160 @@ class WhisperOnnxModelManager(private val context: Context) {
     }
 
     /**
-     * Streams a combined ZIP archive containing any subset or both Whisper ONNX models
-     * (English & Hindi/Hinglish — Encoder + Decoder), auto-classifying each ONNX graph
-     * regardless of filename, extension, or nested folder layout.
+     * Imports either a single archive (`.tar.bz2`, `.tbz2`, `.tar.gz`, `.tgz`, `.tar`, `.zip`)
+     * OR multiple/single direct model files selected from the device file manager.
      */
-    fun importFromZipUri(
-        sourceUri: Uri,
+    fun importFromUris(
+        uris: List<Uri>,
+        preferredLanguage: CaptionLanguage,
         isCancelled: () -> Boolean,
         onProgress: (Int, String) -> Unit
     ): ImportOutcome {
-        val dir = modelsDir
         val currentManifest = loadManifest()
-        val archiveSize = queryFileSize(sourceUri)
+        if (uris.isEmpty()) {
+            return ImportOutcome(
+                success = false,
+                manifest = currentManifest,
+                importedCount = 0,
+                summaryMessage = "",
+                errorMessage = "No files selected."
+            )
+        }
+
+        val workTempDir = File(modelsDir, "tmp_import_${System.nanoTime()}").apply { mkdirs() }
         val candidates = mutableListOf<ExtractedCandidate>()
-        val tempFilesToCleanup = mutableListOf<File>()
+        var ortConfigTempFile: File? = null
 
         try {
-            onProgress(2, "Opening archive…")
-            val rawStream = context.contentResolver.openInputStream(sourceUri)
-                ?: return ImportOutcome(
-                    success = false,
-                    manifest = currentManifest,
-                    importedCount = 0,
-                    summaryMessage = "",
-                    errorMessage = "Could not open the selected ZIP file."
-                )
+            val totalUris = uris.size
+            uris.forEachIndexed { uriIdx, uri ->
+                if (isCancelled()) throw InterruptedException("Import cancelled.")
+                val displayName = queryDisplayName(uri) ?: "model_${uriIdx + 1}"
+                val fileSize = queryFileSize(uri)
+                val basePct = ((uriIdx.toDouble() / totalUris.toDouble()) * 85.0).roundToInt().coerceIn(2, 85)
+                val spanPct = (85.0 / totalUris.toDouble()).coerceAtLeast(10.0)
 
-            val counting = CountingInputStream(BufferedInputStream(rawStream, IO_BUFFER_SIZE))
-            ZipInputStream(counting).use { zis ->
-                val buf = ByteArray(IO_BUFFER_SIZE)
-                var entryIndex = 0
-                var lastPct = -1
+                onProgress(basePct, "Opening $displayName…")
+                val rawStream = context.contentResolver.openInputStream(uri)
+                    ?: throw IOException("Could not open $displayName.")
 
-                while (true) {
-                    if (isCancelled()) throw InterruptedException("Import cancelled.")
-                    val entry = zis.nextEntry ?: break
-                    val entryName = entry.name.replace('\\', '/')
-                    if (entry.isDirectory || shouldSkipZipEntry(entryName)) {
-                        zis.closeEntry()
-                        continue
-                    }
-
-                    entryIndex++
-                    val shortName = entryName.substringAfterLast('/')
-                    val tmpFile = File(dir, "tmp_zip_${System.nanoTime()}_$entryIndex.part")
-                    tempFilesToCleanup.add(tmpFile)
-
-                    var written = 0L
-                    FileOutputStream(tmpFile).use { fos ->
-                        while (true) {
-                            if (isCancelled()) throw InterruptedException("Import cancelled.")
-                            val read = zis.read(buf)
-                            if (read <= 0) break
-                            fos.write(buf, 0, read)
-                            written += read
-
-                            val pct = if (archiveSize > 0L) {
-                                ((counting.bytesRead.toDouble() / archiveSize.toDouble()) * 88.0)
-                                    .roundToInt().coerceIn(3, 90)
+                rawStream.use { raw ->
+                    val bis = BufferedInputStream(raw, IO_BUFFER_SIZE)
+                    val format = detectArchiveFormat(bis, displayName)
+                    when (format) {
+                        ArchiveFormat.ZIP -> {
+                            extractZipStream(
+                                input = bis,
+                                archiveSize = fileSize,
+                                workTempDir = workTempDir,
+                                isCancelled = isCancelled,
+                                onProgress = { frac, msg ->
+                                    val p = (basePct + frac * spanPct).roundToInt().coerceIn(3, 90)
+                                    onProgress(p, msg)
+                                },
+                                onFileExtracted = { entryPath, shortName, file, size ->
+                                    if (isOrtConfigName(shortName)) {
+                                        ortConfigTempFile = file
+                                    } else {
+                                        inspectAndAddCandidate(entryPath, shortName, file, size, candidates)
+                                    }
+                                }
+                            )
+                        }
+                        ArchiveFormat.TAR_BZ2, ArchiveFormat.TAR_GZ, ArchiveFormat.TAR -> {
+                            extractTarStream(
+                                input = bis,
+                                format = format,
+                                compressedSize = fileSize,
+                                workTempDir = workTempDir,
+                                isCancelled = isCancelled,
+                                onProgress = { frac, msg ->
+                                    val p = (basePct + frac * spanPct).roundToInt().coerceIn(3, 90)
+                                    onProgress(p, msg)
+                                },
+                                onFileExtracted = { entryPath, shortName, file, size ->
+                                    if (isOrtConfigName(shortName)) {
+                                        ortConfigTempFile = file
+                                    } else {
+                                        inspectAndAddCandidate(entryPath, shortName, file, size, candidates)
+                                    }
+                                }
+                            )
+                        }
+                        ArchiveFormat.DIRECT_FILE -> {
+                            val tmpFile = File(workTempDir, "direct_${uriIdx}_${sanitizeTempName(displayName)}")
+                            val copied = copyStreamToFile(
+                                input = bis,
+                                dest = tmpFile,
+                                totalSize = fileSize,
+                                isCancelled = isCancelled,
+                                onProgress = { localPct, bytes ->
+                                    val p = (basePct + (localPct / 100.0) * spanPct).roundToInt().coerceIn(3, 90)
+                                    onProgress(p, "Copying $displayName (${formatSizeMb(bytes)})…")
+                                }
+                            )
+                            if (isOrtConfigName(displayName)) {
+                                ortConfigTempFile = tmpFile
                             } else {
-                                (5 + entryIndex * 12).coerceAtMost(88)
-                            }
-                            if (pct != lastPct) {
-                                lastPct = pct
-                                onProgress(pct, "Extracting $shortName (${formatSizeMb(written)})…")
+                                inspectAndAddCandidate(displayName, displayName, tmpFile, copied, candidates)
                             }
                         }
-                        fos.fd.sync()
-                    }
-                    zis.closeEntry()
-
-                    if (written < MIN_MODEL_BYTES) {
-                        tmpFile.delete()
-                        tempFilesToCleanup.remove(tmpFile)
-                        continue
-                    }
-
-                    onProgress(
-                        (lastPct.coerceAtLeast(10)).coerceAtMost(92),
-                        "Inspecting $shortName…"
-                    )
-                    val summary = OnnxGraphInspector.inspect(tmpFile)
-                    if (summary != null) {
-                        candidates.add(
-                            ExtractedCandidate(
-                                entryPath = entryName,
-                                fileName = shortName,
-                                folderKey = entryName.substringBeforeLast('/', ""),
-                                tempFile = tmpFile,
-                                sizeBytes = written,
-                                summary = summary,
-                                part = detectPart(summary, entryName),
-                                vocabSize = extractDecoderVocabSize(summary),
-                                isQuantized = detectQuantized(summary),
-                                hasKvCache = detectKvCache(summary)
-                            )
-                        )
-                    } else {
-                        tmpFile.delete()
-                        tempFilesToCleanup.remove(tmpFile)
                     }
                 }
             }
 
-            if (candidates.isEmpty()) {
+            if (candidates.isEmpty() && ortConfigTempFile == null) {
                 return ImportOutcome(
                     success = false,
                     manifest = currentManifest,
                     importedCount = 0,
                     summaryMessage = "",
-                    errorMessage = "No ONNX models found inside the archive.",
-                    errorDetails = "Make sure the ZIP contains Whisper Encoder and Decoder ONNX files (any filename/folder is accepted)."
+                    errorMessage = "No valid ONNX or Parakeet model files were found.",
+                    errorDetails = "Select the Parakeet .tar.bz2 / .zip archive or its model files (encoder, weights, decoder, joiner, tokens.txt), or a Hindi Whisper archive."
                 )
             }
 
-            onProgress(94, "Matching models to English & Hindi (Hinglish)…")
-            val assignments = assignCandidates(candidates)
+            onProgress(93, "Matching model files…")
+            val assignments = assignCandidates(candidates, preferredLanguage)
 
-            if (assignments.isEmpty()) {
+            if (assignments.isEmpty() && ortConfigTempFile == null) {
                 return ImportOutcome(
                     success = false,
                     manifest = currentManifest,
                     importedCount = 0,
                     summaryMessage = "",
-                    errorMessage = "Could not match ONNX encoder/decoder slots.",
-                    errorDetails = "You can also tap any slot directly to import Encoder or Decoder files one by one."
+                    errorMessage = "Could not identify the selected model files.",
+                    errorDetails = "You can tap individual slots (Enc, Wts, Dec, Join, Tok) to import files one by one."
                 )
             }
 
             val updatedSlots = currentManifest.slots.toMutableMap()
             var importedCount = 0
-            val importedLabels = mutableListOf<String>()
+
+            // Determine expected external weights filename from assigned or existing English Encoder
+            val assignedEnEnc = assignments[CaptionLanguage.ENGLISH to WhisperOnnxPart.ENCODER]
+            val expectedEnWeightsName = assignedEnEnc?.summary?.externalDataLocations?.firstOrNull()
+                ?: getSlotFile(currentManifest, CaptionLanguage.ENGLISH, WhisperOnnxPart.ENCODER)
+                    ?.let { OnnxGraphInspector.inspect(it)?.externalDataLocations?.firstOrNull() }
+
+            if (!expectedEnWeightsName.isNullOrBlank() &&
+                !assignments.containsKey(CaptionLanguage.ENGLISH to WhisperOnnxPart.ENCODER_WEIGHTS)
+            ) {
+                reconcileExternalWeightsName(updatedSlots, expectedEnWeightsName)
+            }
 
             for ((slotPair, candidate) in assignments) {
                 val (lang, part) = slotPair
-                val storedName = storedFileName(lang, part)
-                val targetFile = File(dir, storedName)
+                val targetDir = targetDirectoryFor(lang)
+                val storedName = storedFileName(lang, part, expectedEnWeightsName)
+                val targetFile = File(targetDir, storedName)
                 moveReplace(candidate.tempFile, targetFile)
-                tempFilesToCleanup.remove(candidate.tempFile)
+
+                val reqWeights = if (lang == CaptionLanguage.ENGLISH && part == WhisperOnnxPart.ENCODER) {
+                    candidate.summary?.externalDataLocations?.isNotEmpty() ?: true
+                } else {
+                    true
+                }
 
                 updatedSlots[WhisperOnnxManifest.slotKey(lang, part)] = WhisperSlotInfo(
                     language = lang,
@@ -361,30 +389,50 @@ class WhisperOnnxModelManager(private val context: Context) {
                     storedFileName = storedName,
                     filePath = targetFile.absolutePath,
                     sizeBytes = candidate.sizeBytes,
-                    importedAtMillis = System.currentTimeMillis()
+                    importedAtMillis = System.currentTimeMillis(),
+                    requiresExternalWeights = reqWeights
                 )
                 importedCount++
             }
 
+            val ortCfg = ortConfigTempFile
+            if (ortCfg != null && ortCfg.isFile) {
+                moveReplace(ortCfg, File(parakeetDir, "ort.config"))
+                if (importedCount == 0) importedCount = 1
+            }
+
             val updatedManifest = WhisperOnnxManifest(updatedSlots)
             saveManifest(updatedManifest)
-
-            for (lang in CaptionLanguage.entries) {
-                val gotEnc = assignments.containsKey(lang to WhisperOnnxPart.ENCODER)
-                val gotDec = assignments.containsKey(lang to WhisperOnnxPart.DECODER)
-                when {
-                    gotEnc && gotDec -> importedLabels.add("${lang.displayName} (Enc+Dec)")
-                    gotEnc -> importedLabels.add("${lang.displayName} (Enc)")
-                    gotDec -> importedLabels.add("${lang.displayName} (Dec)")
-                }
-            }
-
             onProgress(100, "Import complete.")
-            val summaryText = if (importedLabels.isNotEmpty()) {
-                "Imported $importedCount model file${if (importedCount == 1) "" else "s"}: ${importedLabels.joinToString(", ")}."
-            } else {
-                "Imported $importedCount model files offline."
+
+            val summaryParts = mutableListOf<String>()
+            val enCount = assignments.keys.count { it.first == CaptionLanguage.ENGLISH }
+            val hiCount = assignments.keys.count { it.first == CaptionLanguage.HINDI }
+            if (enCount > 0) {
+                summaryParts.add(
+                    if (updatedManifest.isLanguageReady(CaptionLanguage.ENGLISH)) {
+                        "English Parakeet TDT ready"
+                    } else {
+                        "English ($enCount/${updatedManifest.requiredParts(CaptionLanguage.ENGLISH).size} files)"
+                    }
+                )
             }
+            if (hiCount > 0) {
+                summaryParts.add(
+                    if (updatedManifest.isLanguageReady(CaptionLanguage.HINDI)) {
+                        "Hindi Whisper ready"
+                    } else {
+                        "Hindi ($hiCount/2 files)"
+                    }
+                )
+            }
+
+            val summaryText = if (summaryParts.isNotEmpty()) {
+                "Imported $importedCount file${if (importedCount == 1) "" else "s"}: ${summaryParts.joinToString(", ")}."
+            } else {
+                "Imported ort.config for Parakeet TDT."
+            }
+
             return ImportOutcome(
                 success = true,
                 manifest = updatedManifest,
@@ -405,14 +453,291 @@ class WhisperOnnxModelManager(private val context: Context) {
                 manifest = currentManifest,
                 importedCount = 0,
                 summaryMessage = "",
-                errorMessage = "Failed to import models ZIP.",
+                errorMessage = "Failed to import models.",
                 errorDetails = t.message
             )
         } finally {
-            for (f in tempFilesToCleanup) {
-                runCatching { if (f.exists()) f.delete() }
+            runCatching { workTempDir.deleteRecursively() }
+        }
+    }
+
+    private fun reconcileExternalWeightsName(
+        slots: MutableMap<String, WhisperSlotInfo>,
+        expectedWeightsName: String
+    ) {
+        val key = WhisperOnnxManifest.slotKey(CaptionLanguage.ENGLISH, WhisperOnnxPart.ENCODER_WEIGHTS)
+        val existingSlot = slots[key] ?: return
+        val existingFile = File(existingSlot.filePath)
+        if (!existingFile.isFile || existingSlot.storedFileName == expectedWeightsName) return
+        val cleanName = File(expectedWeightsName).name
+        val destFile = File(parakeetDir, cleanName)
+        moveReplace(existingFile, destFile)
+        slots[key] = existingSlot.copy(
+            storedFileName = cleanName,
+            filePath = destFile.absolutePath
+        )
+    }
+
+    private enum class ArchiveFormat {
+        ZIP,
+        TAR_BZ2,
+        TAR_GZ,
+        TAR,
+        DIRECT_FILE
+    }
+
+    private fun detectArchiveFormat(bis: BufferedInputStream, displayName: String): ArchiveFormat {
+        val lower = displayName.lowercase(Locale.US)
+        bis.mark(512)
+        val header = ByteArray(512)
+        val read = bis.read(header)
+        bis.reset()
+
+        if (read >= 4 && header[0] == 0x50.toByte() && header[1] == 0x4B.toByte() &&
+            (header[2] == 0x03.toByte() || header[2] == 0x05.toByte())
+        ) {
+            return ArchiveFormat.ZIP
+        }
+        if (read >= 3 && header[0] == 0x42.toByte() && header[1] == 0x5A.toByte() && header[2] == 0x68.toByte()) {
+            return ArchiveFormat.TAR_BZ2
+        }
+        if (read >= 2 && header[0] == 0x1F.toByte() && header[1] == 0x8B.toByte()) {
+            return ArchiveFormat.TAR_GZ
+        }
+        // POSIX tar "ustar" magic at offset 257
+        if (read >= 263 && header[257] == 'u'.code.toByte() && header[258] == 's'.code.toByte() &&
+            header[259] == 't'.code.toByte() && header[260] == 'a'.code.toByte() && header[261] == 'r'.code.toByte()
+        ) {
+            return ArchiveFormat.TAR
+        }
+        return when {
+            lower.endsWith(".zip") -> ArchiveFormat.ZIP
+            lower.endsWith(".tar.bz2") || lower.endsWith(".tbz2") || lower.endsWith(".tbz") -> ArchiveFormat.TAR_BZ2
+            lower.endsWith(".tar.gz") || lower.endsWith(".tgz") -> ArchiveFormat.TAR_GZ
+            lower.endsWith(".tar") -> ArchiveFormat.TAR
+            else -> ArchiveFormat.DIRECT_FILE
+        }
+    }
+
+    private fun extractZipStream(
+        input: InputStream,
+        archiveSize: Long,
+        workTempDir: File,
+        isCancelled: () -> Boolean,
+        onProgress: (Double, String) -> Unit,
+        onFileExtracted: (String, String, File, Long) -> Unit
+    ) {
+        val counting = CountingInputStream(input)
+        ZipInputStream(counting).use { zis ->
+            val buf = ByteArray(IO_BUFFER_SIZE)
+            var entryIndex = 0
+            while (true) {
+                if (isCancelled()) throw InterruptedException("Import cancelled.")
+                val entry = zis.nextEntry ?: break
+                val entryName = entry.name.replace('\\', '/')
+                if (entry.isDirectory || shouldSkipArchiveEntry(entryName)) {
+                    zis.closeEntry()
+                    continue
+                }
+                entryIndex++
+                val shortName = entryName.substringAfterLast('/')
+                val tmpFile = File(workTempDir, "zip_${entryIndex}_${sanitizeTempName(shortName)}")
+                var written = 0L
+                FileOutputStream(tmpFile).use { fos ->
+                    while (true) {
+                        if (isCancelled()) throw InterruptedException("Import cancelled.")
+                        val r = zis.read(buf)
+                        if (r <= 0) break
+                        fos.write(buf, 0, r)
+                        written += r
+                        val frac = if (archiveSize > 0L) {
+                            (counting.bytesRead.toDouble() / archiveSize.toDouble()).coerceIn(0.02, 0.96)
+                        } else {
+                            (0.08 * entryIndex).coerceAtMost(0.92)
+                        }
+                        onProgress(frac, "Extracting $shortName (${formatSizeMb(written)})…")
+                    }
+                    fos.fd.sync()
+                }
+                zis.closeEntry()
+                onFileExtracted(entryName, shortName, tmpFile, written)
             }
         }
+    }
+
+    private fun extractTarStream(
+        input: InputStream,
+        format: ArchiveFormat,
+        compressedSize: Long,
+        workTempDir: File,
+        isCancelled: () -> Boolean,
+        onProgress: (Double, String) -> Unit,
+        onFileExtracted: (String, String, File, Long) -> Unit
+    ) {
+        val counting = CountingInputStream(input)
+        val decompressedStream: InputStream = when (format) {
+            ArchiveFormat.TAR_BZ2 -> BZip2CompressorInputStream(counting, true)
+            ArchiveFormat.TAR_GZ -> GzipCompressorInputStream(counting, true)
+            else -> counting
+        }
+        TarArchiveInputStream(decompressedStream).use { tis ->
+            val buf = ByteArray(IO_BUFFER_SIZE)
+            var entryIndex = 0
+            while (true) {
+                if (isCancelled()) throw InterruptedException("Import cancelled.")
+                val entry = tis.nextEntry ?: break
+                val entryName = entry.name.replace('\\', '/')
+                if (entry.isDirectory || !entry.isFile || shouldSkipArchiveEntry(entryName)) {
+                    continue
+                }
+                entryIndex++
+                val shortName = entryName.substringAfterLast('/')
+                val tmpFile = File(workTempDir, "tar_${entryIndex}_${sanitizeTempName(shortName)}")
+                var written = 0L
+                FileOutputStream(tmpFile).use { fos ->
+                    while (true) {
+                        if (isCancelled()) throw InterruptedException("Import cancelled.")
+                        val r = tis.read(buf)
+                        if (r <= 0) break
+                        fos.write(buf, 0, r)
+                        written += r
+                        val frac = if (compressedSize > 0L) {
+                            (counting.bytesRead.toDouble() / compressedSize.toDouble()).coerceIn(0.02, 0.96)
+                        } else {
+                            (0.08 * entryIndex).coerceAtMost(0.92)
+                        }
+                        onProgress(frac, "Extracting $shortName (${formatSizeMb(written)})…")
+                    }
+                    fos.fd.sync()
+                }
+                onFileExtracted(entryName, shortName, tmpFile, written)
+            }
+        }
+    }
+
+    private fun inspectAndAddCandidate(
+        entryPath: String,
+        shortName: String,
+        file: File,
+        sizeBytes: Long,
+        out: MutableList<ExtractedCandidate>
+    ) {
+        if (sizeBytes <= 0L) {
+            file.delete()
+            return
+        }
+
+        val lowerName = shortName.lowercase(Locale.US)
+        val lowerPath = entryPath.lowercase(Locale.US)
+
+        // Check tokens.txt / vocab text
+        if (sizeBytes in MIN_TOKENS_BYTES..MAX_TOKENS_BYTES &&
+            (lowerName == "tokens.txt" || lowerName.endsWith("tokens.txt") ||
+                (lowerName.endsWith(".txt") && lowerName.contains("token")))
+        ) {
+            val isTokensValid = runCatching {
+                val lines = file.readLines(Charsets.UTF_8).take(40)
+                lines.any { l ->
+                    val trimmed = l.trim()
+                    val sp = trimmed.lastIndexOf(' ')
+                    sp > 0 && trimmed.substring(sp + 1).trim().toIntOrNull() != null
+                }
+            }.getOrDefault(false)
+            if (isTokensValid) {
+                out.add(
+                    ExtractedCandidate(
+                        entryPath = entryPath,
+                        fileName = shortName,
+                        folderKey = entryPath.substringBeforeLast('/', ""),
+                        tempFile = file,
+                        sizeBytes = sizeBytes,
+                        summary = null,
+                        fixedLanguage = CaptionLanguage.ENGLISH,
+                        part = WhisperOnnxPart.TOKENS,
+                        vocabSize = null,
+                        isQuantized = false,
+                        hasKvCache = false,
+                        isParakeetGraph = true
+                    )
+                )
+                return
+            }
+        }
+
+        // Check external ONNX weights file (e.g. encoder.int8.weights)
+        val isWeightsByExt = lowerName.endsWith(".weights") ||
+            lowerName.endsWith(".onnx.data") ||
+            lowerName.endsWith(".onnx_data") ||
+            (lowerName.contains("weight") && sizeBytes > 5L * 1024L * 1024L)
+        if (isWeightsByExt && sizeBytes >= MIN_ONNX_BYTES) {
+            out.add(
+                ExtractedCandidate(
+                    entryPath = entryPath,
+                    fileName = shortName,
+                    folderKey = entryPath.substringBeforeLast('/', ""),
+                    tempFile = file,
+                    sizeBytes = sizeBytes,
+                    summary = null,
+                    fixedLanguage = CaptionLanguage.ENGLISH,
+                    part = WhisperOnnxPart.ENCODER_WEIGHTS,
+                    vocabSize = null,
+                    isQuantized = true,
+                    hasKvCache = false,
+                    isParakeetGraph = true
+                )
+            )
+            return
+        }
+
+        if (sizeBytes < MIN_ONNX_BYTES) {
+            file.delete()
+            return
+        }
+
+        val summary = OnnxGraphInspector.inspect(file)
+        if (summary != null) {
+            val detection = detectOnnxRole(summary, lowerPath)
+            out.add(
+                ExtractedCandidate(
+                    entryPath = entryPath,
+                    fileName = shortName,
+                    folderKey = entryPath.substringBeforeLast('/', ""),
+                    tempFile = file,
+                    sizeBytes = sizeBytes,
+                    summary = summary,
+                    fixedLanguage = detection.fixedLanguage,
+                    part = detection.part,
+                    vocabSize = detection.vocabSize,
+                    isQuantized = detectQuantized(summary),
+                    hasKvCache = detectKvCache(summary),
+                    isParakeetGraph = detection.isParakeet
+                )
+            )
+            return
+        }
+
+        // Large non-protobuf binary blob could be a renamed external weights file
+        if (sizeBytes >= 50L * 1024L * 1024L) {
+            out.add(
+                ExtractedCandidate(
+                    entryPath = entryPath,
+                    fileName = shortName,
+                    folderKey = entryPath.substringBeforeLast('/', ""),
+                    tempFile = file,
+                    sizeBytes = sizeBytes,
+                    summary = null,
+                    fixedLanguage = CaptionLanguage.ENGLISH,
+                    part = WhisperOnnxPart.ENCODER_WEIGHTS,
+                    vocabSize = null,
+                    isQuantized = true,
+                    hasKvCache = false,
+                    isParakeetGraph = true
+                )
+            )
+            return
+        }
+
+        file.delete()
     }
 
     private data class ExtractedCandidate(
@@ -421,18 +746,74 @@ class WhisperOnnxModelManager(private val context: Context) {
         val folderKey: String,
         val tempFile: File,
         val sizeBytes: Long,
-        val summary: OnnxGraphInspector.OnnxGraphSummary,
+        val summary: OnnxGraphInspector.OnnxGraphSummary?,
+        val fixedLanguage: CaptionLanguage?,
         val part: WhisperOnnxPart?,
         val vocabSize: Long?,
         val isQuantized: Boolean,
-        val hasKvCache: Boolean
+        val hasKvCache: Boolean,
+        val isParakeetGraph: Boolean
     )
 
-    private fun detectPart(summary: OnnxGraphInspector.OnnxGraphSummary, entryPath: String): WhisperOnnxPart? {
+    private data class OnnxRoleDetection(
+        val part: WhisperOnnxPart?,
+        val fixedLanguage: CaptionLanguage?,
+        val isParakeet: Boolean,
+        val vocabSize: Long?
+    )
+
+    private fun detectOnnxRole(
+        summary: OnnxGraphInspector.OnnxGraphSummary,
+        lowerPath: String
+    ): OnnxRoleDetection {
         val inNames = summary.runtimeInputs.map { it.name.lowercase(Locale.US) }
         val outNames = summary.outputs.map { it.name.lowercase(Locale.US) }
 
-        val isDecoderByGraph = inNames.any {
+        // 1. Parakeet Joiner: inputs are encoder_outputs + decoder_outputs (no targets / input_ids / past_key_values)
+        val isJoiner = (inNames.any { it.contains("encoder_output") } && inNames.any { it.contains("decoder_output") }) ||
+            lowerPath.contains("joiner")
+        if (isJoiner) {
+            return OnnxRoleDetection(
+                part = WhisperOnnxPart.JOINER,
+                fixedLanguage = CaptionLanguage.ENGLISH,
+                isParakeet = true,
+                vocabSize = summary.outputs.firstOrNull()?.dims?.lastOrNull()?.numericValue
+            )
+        }
+
+        // 2. Parakeet TDT LSTM Decoder: inputs have targets / target_length / states.*
+        val isParakeetDecoder = inNames.any { it == "targets" || it.contains("target_length") } ||
+            inNames.any { it.startsWith("states.") } ||
+            outNames.any { it.contains("prednet_lengths") }
+        if (isParakeetDecoder) {
+            return OnnxRoleDetection(
+                part = WhisperOnnxPart.DECODER,
+                fixedLanguage = CaptionLanguage.ENGLISH,
+                isParakeet = true,
+                vocabSize = null
+            )
+        }
+
+        // 3. Parakeet FastConformer Encoder: audio_signal [1, 128, T] + length, or encoded_lengths, or external .weights
+        val has128MelInput = summary.runtimeInputs.any { inp ->
+            inp.rank == 3 && inp.dims.any { it.numericValue == 128L }
+        }
+        val isParakeetEncoder = inNames.any { it.contains("audio_signal") } ||
+            outNames.any { it.contains("encoded_lengths") } ||
+            has128MelInput ||
+            summary.externalDataLocations.any { it.contains("weight", ignoreCase = true) } ||
+            (lowerPath.contains("parakeet") && lowerPath.contains("enc"))
+        if (isParakeetEncoder) {
+            return OnnxRoleDetection(
+                part = WhisperOnnxPart.ENCODER,
+                fixedLanguage = CaptionLanguage.ENGLISH,
+                isParakeet = true,
+                vocabSize = null
+            )
+        }
+
+        // 4. Whisper Decoder (Hindi Hinglish)
+        val isWhisperDecoder = inNames.any {
             it.contains("input_ids") || it.contains("encoder_hidden") || it.contains("past_key_values")
         } || outNames.any {
             it.contains("logits") || it.contains("present.")
@@ -440,28 +821,52 @@ class WhisperOnnxModelManager(private val context: Context) {
             val lastDim = out.dims.lastOrNull()?.numericValue ?: 0L
             lastDim in 50_000L..53_000L
         }
-        if (isDecoderByGraph) return WhisperOnnxPart.DECODER
+        if (isWhisperDecoder) {
+            val vocab = extractWhisperDecoderVocabSize(summary)
+            return OnnxRoleDetection(
+                part = WhisperOnnxPart.DECODER,
+                fixedLanguage = CaptionLanguage.HINDI,
+                isParakeet = false,
+                vocabSize = vocab
+            )
+        }
 
-        val isEncoderByGraph = inNames.any {
-            it.contains("input_features") || it.contains("mel")
+        // 5. Whisper Encoder (80 mel bins / input_features / last_hidden_state)
+        val isWhisperEncoder = inNames.any {
+            it.contains("input_features") || it == "mel"
         } || summary.runtimeInputs.any { inp ->
-            inp.rank == 3 && inp.dims.any { it.numericValue == 80L || it.numericValue == 128L }
+            inp.rank == 3 && inp.dims.any { it.numericValue == 80L }
         } || outNames.any {
             it.contains("last_hidden_state")
         }
-        if (isEncoderByGraph) return WhisperOnnxPart.ENCODER
+        if (isWhisperEncoder) {
+            return OnnxRoleDetection(
+                part = WhisperOnnxPart.ENCODER,
+                fixedLanguage = CaptionLanguage.HINDI,
+                isParakeet = false,
+                vocabSize = null
+            )
+        }
 
-        val lower = entryPath.lowercase(Locale.US)
-        return when {
-            lower.contains("decoder") || Regex("(^|[_\\-/])dec([_\\-.]|$)").containsMatchIn(lower) ->
+        // Filename fallback
+        val fallbackPart = when {
+            lowerPath.contains("joiner") -> WhisperOnnxPart.JOINER
+            lowerPath.contains("decoder") || Regex("(^|[_\\-/])dec([_\\-.]|$)").containsMatchIn(lowerPath) ->
                 WhisperOnnxPart.DECODER
-            lower.contains("encoder") || Regex("(^|[_\\-/])enc([_\\-.]|$)").containsMatchIn(lower) ->
+            lowerPath.contains("encoder") || Regex("(^|[_\\-/])enc([_\\-.]|$)").containsMatchIn(lowerPath) ->
                 WhisperOnnxPart.ENCODER
             else -> null
         }
+        val pathHint = detectPathLanguageHint(lowerPath)
+        return OnnxRoleDetection(
+            part = fallbackPart,
+            fixedLanguage = pathHint,
+            isParakeet = pathHint == CaptionLanguage.ENGLISH,
+            vocabSize = null
+        )
     }
 
-    private fun extractDecoderVocabSize(summary: OnnxGraphInspector.OnnxGraphSummary): Long? {
+    private fun extractWhisperDecoderVocabSize(summary: OnnxGraphInspector.OnnxGraphSummary): Long? {
         val logitsOut = summary.outputs.firstOrNull {
             it.name.lowercase(Locale.US).contains("logits")
         } ?: summary.outputs.firstOrNull { out ->
@@ -492,148 +897,152 @@ class WhisperOnnxModelManager(private val context: Context) {
     private fun detectPathLanguageHint(entryPath: String): CaptionLanguage? {
         val norm = entryPath.lowercase(Locale.US)
         val hasHindi = HINDI_PATH_REGEX.containsMatchIn(norm)
-        val hasEnglish = ENGLISH_PATH_REGEX.containsMatchIn(norm)
-
+        val hasEnglish = ENGLISH_PATH_REGEX.containsMatchIn(norm) || norm.contains("parakeet")
         val matchCount = listOf(hasHindi, hasEnglish).count { it }
         if (matchCount != 1) return null
-        return when {
-            hasHindi -> CaptionLanguage.HINDI
-            hasEnglish -> CaptionLanguage.ENGLISH
-            else -> null
-        }
+        return if (hasHindi) CaptionLanguage.HINDI else CaptionLanguage.ENGLISH
     }
 
-    /**
-     * Multi-pass assignment of inspected ONNX graphs into `(CaptionLanguage, WhisperOnnxPart)` slots.
-     * Supports standard folder layouts, completely renamed files, and partial ZIP updates.
-     */
     private fun assignCandidates(
-        rawCandidates: List<ExtractedCandidate>
+        rawCandidates: List<ExtractedCandidate>,
+        preferredLanguage: CaptionLanguage
     ): Map<Pair<CaptionLanguage, WhisperOnnxPart>, ExtractedCandidate> {
         val usable = rawCandidates.filter { it.part != null }
         val assigned = linkedMapOf<Pair<CaptionLanguage, WhisperOnnxPart>, ExtractedCandidate>()
-        val usedCandidates = hashSetOf<ExtractedCandidate>()
+        val used = hashSetOf<ExtractedCandidate>()
 
-        // Pass 1: Infer strong folder -> language associations from path hints and decoder vocab sizes
-        val folderLangHint = hashMapOf<String, CaptionLanguage>()
-        for (c in usable) {
-            val pathLang = detectPathLanguageHint(c.entryPath)
-            if (pathLang != null && c.folderKey.isNotEmpty()) {
-                folderLangHint.putIfAbsent(c.folderKey, pathLang)
-            }
-        }
-        // Decoder vocab 51864 unambiguously indicates English (whisper-small.en)
-        for (c in usable) {
-            if (c.part == WhisperOnnxPart.DECODER && c.vocabSize == 51_864L && c.folderKey.isNotEmpty()) {
-                folderLangHint[c.folderKey] = CaptionLanguage.ENGLISH
-            }
-        }
-
-        // Score every (candidate, language) pair
-        data class ScoredMatch(
-            val candidate: ExtractedCandidate,
-            val language: CaptionLanguage,
-            val part: WhisperOnnxPart,
-            val score: Int
-        )
-
-        val scored = mutableListOf<ScoredMatch>()
+        // Pass 1: Assign unambiguous Parakeet English & Whisper Hindi files first
         for (c in usable) {
             val part = c.part ?: continue
-            val pathHint = detectPathLanguageHint(c.entryPath)
-            val fHint = if (c.folderKey.isNotEmpty()) folderLangHint[c.folderKey] else null
-
-            for (lang in CaptionLanguage.entries) {
-                var score = 0
-                if (pathHint == lang) score += 120
-                else if (pathHint != null) score -= 60
-
-                if (fHint == lang) score += 45
-
-                if (part == WhisperOnnxPart.DECODER && c.vocabSize != null) {
-                    when (c.vocabSize) {
-                        51_864L -> {
-                            score += if (lang == CaptionLanguage.ENGLISH) 110 else -120
-                        }
-                        51_865L -> {
-                            score += if (lang == CaptionLanguage.ENGLISH) -120 else 40
-                        }
-                    }
-                }
-
-                // Architecture/quantization tie-breakers matching English (whisper-small.en)
-                // and Hindi (altslate/whisper-small-hinglish merged KV-cache decoder)
-                val isMergedKvDecoder = c.hasKvCache && part == WhisperOnnxPart.DECODER
-                val isMediumQuantizedDecoder = c.isQuantized &&
-                    part == WhisperOnnxPart.DECODER &&
-                    c.sizeBytes > 215L * 1024L * 1024L
-                val isSmallQuantizedDecoder = c.isQuantized &&
-                    part == WhisperOnnxPart.DECODER &&
-                    c.sizeBytes in 60L * 1024L * 1024L..215L * 1024L * 1024L
-
-                if (isMergedKvDecoder && lang == CaptionLanguage.HINDI) score += 35
-                if (isMediumQuantizedDecoder && lang == CaptionLanguage.HINDI) score += 20
-                if (isSmallQuantizedDecoder && lang == CaptionLanguage.ENGLISH) score += 20
-
-                scored.add(ScoredMatch(c, lang, part, score))
-            }
-        }
-
-        // Greedy best-first assignment
-        scored.sortByDescending { it.score }
-        for (m in scored) {
-            if (m.score <= 0) continue
-            val key = m.language to m.part
-            if (m.candidate in usedCandidates || key in assigned) continue
-            assigned[key] = m.candidate
-            usedCandidates.add(m.candidate)
-        }
-
-        // Pass 2: Pair any remaining encoder/decoder sharing a folder with an already-assigned sibling
-        for (c in usable) {
-            if (c in usedCandidates) continue
-            val part = c.part ?: continue
-            val siblingEntry = assigned.entries.firstOrNull { (k, v) ->
-                c.folderKey.isNotEmpty() && v.folderKey == c.folderKey && k.second != part
-            }
-            if (siblingEntry != null) {
-                val targetKey = siblingEntry.key.first to part
-                if (targetKey !in assigned) {
-                    assigned[targetKey] = c
-                    usedCandidates.add(c)
+            val fixed = c.fixedLanguage
+            if (fixed != null) {
+                val key = fixed to part
+                if (key !in assigned) {
+                    assigned[key] = c
+                    used.add(c)
                 }
             }
         }
 
-        // Pass 3: Place any leftover completely-renamed files into empty slots of the matching part
+        // Pass 2: Assign remaining candidates using path hints or preferredLanguage
         for (c in usable) {
-            if (c in usedCandidates) continue
+            if (c in used) continue
             val part = c.part ?: continue
-            val fallbackLang = when {
-                c.vocabSize == 51_864L -> listOf(CaptionLanguage.ENGLISH, CaptionLanguage.HINDI)
-                c.vocabSize == 51_865L || c.hasKvCache -> listOf(CaptionLanguage.HINDI, CaptionLanguage.ENGLISH)
-                else -> listOf(CaptionLanguage.ENGLISH, CaptionLanguage.HINDI)
-            }.firstOrNull { (it to part) !in assigned }
-            if (fallbackLang != null) {
-                assigned[fallbackLang to part] = c
-                usedCandidates.add(c)
+            val langHint = detectPathLanguageHint(c.entryPath)
+                ?: if (part in setOf(WhisperOnnxPart.ENCODER_WEIGHTS, WhisperOnnxPart.JOINER, WhisperOnnxPart.TOKENS)) {
+                    CaptionLanguage.ENGLISH
+                } else {
+                    preferredLanguage
+                }
+            val key = langHint to part
+            if (key !in assigned) {
+                assigned[key] = c
+                used.add(c)
+            } else {
+                val other = if (langHint == CaptionLanguage.ENGLISH) CaptionLanguage.HINDI else CaptionLanguage.ENGLISH
+                if (part in WhisperOnnxPart.requiredPartsFor(other) && (other to part) !in assigned) {
+                    assigned[other to part] = c
+                    used.add(c)
+                }
             }
         }
 
         return assigned
     }
 
-    private fun shouldSkipZipEntry(entryPath: String): Boolean {
+    private fun shouldSkipArchiveEntry(entryPath: String): Boolean {
         val lower = entryPath.lowercase(Locale.US)
         val fileName = lower.substringAfterLast('/')
         if (lower.contains("__macosx/") || fileName.startsWith("._") || fileName == ".ds_store") {
             return true
         }
+        if (isOrtConfigName(fileName) || fileName == "tokens.txt" ||
+            fileName.endsWith(".weights") || fileName.endsWith(".onnx") ||
+            fileName.endsWith(".onnx.data") || fileName.endsWith(".onnx_data")
+        ) {
+            return false
+        }
         val ext = fileName.substringAfterLast('.', missingDelimiterValue = "")
         return ext in SKIPPED_METADATA_EXTENSIONS
     }
 
+    private fun isOrtConfigName(fileName: String): Boolean {
+        return fileName.equals("ort.config", ignoreCase = true)
+    }
+
+    private fun targetDirectoryFor(language: CaptionLanguage): File {
+        return when (language) {
+            CaptionLanguage.ENGLISH -> parakeetDir
+            CaptionLanguage.HINDI -> modelsDir
+        }
+    }
+
+    private fun storedFileName(
+        language: CaptionLanguage,
+        part: WhisperOnnxPart,
+        expectedWeightsName: String?
+    ): String {
+        if (language == CaptionLanguage.HINDI) {
+            return "whisper_${language.code}_${part.name.lowercase(Locale.US)}.onnx"
+        }
+        return when (part) {
+            WhisperOnnxPart.ENCODER -> "encoder.int8.onnx"
+            WhisperOnnxPart.ENCODER_WEIGHTS -> expectedWeightsName?.let { File(it).name } ?: "encoder.int8.weights"
+            WhisperOnnxPart.DECODER -> "decoder.int8.onnx"
+            WhisperOnnxPart.JOINER -> "joiner.int8.onnx"
+            WhisperOnnxPart.TOKENS -> "tokens.txt"
+        }
+    }
+
+    private fun defaultFileNameFor(language: CaptionLanguage, part: WhisperOnnxPart): String {
+        return if (language == CaptionLanguage.ENGLISH) {
+            storedFileName(language, part, null)
+        } else {
+            "${language.code}_${part.name.lowercase(Locale.US)}.onnx"
+        }
+    }
+
+    private fun sanitizeTempName(name: String): String {
+        return name.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(64).ifBlank { "file" }
+    }
+
+    private fun copyStreamToFile(
+        input: InputStream,
+        dest: File,
+        totalSize: Long,
+        isCancelled: () -> Boolean,
+        onProgress: (Int, Long) -> Unit
+    ): Long {
+        var copied = 0L
+        var lastPct = -1
+        BufferedInputStream(input, IO_BUFFER_SIZE).use { bis ->
+            FileOutputStream(dest).use { fos ->
+                val buf = ByteArray(IO_BUFFER_SIZE)
+                while (true) {
+                    if (isCancelled()) throw InterruptedException("Import cancelled.")
+                    val read = bis.read(buf)
+                    if (read <= 0) break
+                    fos.write(buf, 0, read)
+                    copied += read
+                    val pct = if (totalSize > 0L) {
+                        ((copied.toDouble() / totalSize.toDouble()) * 90.0).roundToInt().coerceIn(5, 92)
+                    } else {
+                        (10 + (copied / (10L * 1024L * 1024L)).toInt() * 4).coerceAtMost(90)
+                    }
+                    if (pct != lastPct) {
+                        lastPct = pct
+                        onProgress(pct, copied)
+                    }
+                }
+                fos.fd.sync()
+            }
+        }
+        return copied
+    }
+
     private fun moveReplace(src: File, dst: File) {
+        if (src.absolutePath == dst.absolutePath) return
+        dst.parentFile?.mkdirs()
         if (dst.exists()) {
             dst.delete()
         }
@@ -641,10 +1050,6 @@ class WhisperOnnxModelManager(private val context: Context) {
             src.copyTo(dst, overwrite = true)
             src.delete()
         }
-    }
-
-    private fun storedFileName(language: CaptionLanguage, part: WhisperOnnxPart): String {
-        return "whisper_${language.code}_${part.name.lowercase(Locale.US)}.onnx"
     }
 
     private fun queryDisplayName(uri: Uri): String? = runCatching {
@@ -683,16 +1088,19 @@ class WhisperOnnxModelManager(private val context: Context) {
     }
 
     companion object {
+        private const val PARAKEET_DIR_NAME = "parakeet_en"
         private const val IO_BUFFER_SIZE = 1024 * 1024 // 1 MB streaming buffer
-        private const val MIN_MODEL_BYTES = 64L * 1024L
+        private const val MIN_ONNX_BYTES = 64L * 1024L
+        private const val MIN_TOKENS_BYTES = 256L
+        private const val MAX_TOKENS_BYTES = 4L * 1024L * 1024L
 
         private val SKIPPED_METADATA_EXTENSIONS = setOf(
-            "json", "txt", "md", "ini", "yaml", "yml", "xml", "csv",
+            "json", "md", "yaml", "yml", "xml", "csv",
             "py", "sh", "jpg", "jpeg", "png", "webp", "pdf", "srt", "gitattributes", "gitignore"
         )
 
         private val HINDI_PATH_REGEX = Regex("(^|[/_.\\-\\s])(hindi|hinglish|altslate|merged|hin|vasista|devanagari|hi)([/_.\\-\\s]|$)")
-        private val ENGLISH_PATH_REGEX = Regex("(^|[/_.\\-\\s])(english|eng|small[._\\-]?en|en)([/_.\\-\\s]|$)")
+        private val ENGLISH_PATH_REGEX = Regex("(^|[/_.\\-\\s])(english|eng|small[._\\-]?en|parakeet|tdt|nemo|en)([/_.\\-\\s]|$)")
 
         fun formatSizeMb(bytes: Long): String {
             if (bytes <= 0L) return "0 MB"
