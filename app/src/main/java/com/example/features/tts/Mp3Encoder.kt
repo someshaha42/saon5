@@ -100,13 +100,16 @@ object Mp3Encoder {
         intf.setModules(vbr, common)
 
         val gfp = lame.lame_init()
+        id3.id3tag_init(gfp)
         gfp.num_channels = 1
         gfp.in_samplerate = sampleRate
         gfp.out_samplerate = sampleRate
         gfp.brate = bitrateKbps
         gfp.mode = MPEGMode.MONO
-        gfp.quality = 5 // Balanced speed & crisp voice fidelity on mobile CPUs
+        gfp.quality = if (bitrateKbps >= 256) 2 else 4
         gfp.VBR = VbrMode.vbr_off
+        gfp.write_id3tag_automatic = false
+        gfp.bWriteVbrTag = false
         gfp.num_samples = pcmFloat.size
 
         val initRc = lame.lame_init_params(gfp)

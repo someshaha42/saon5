@@ -71,9 +71,16 @@ object TtsSessionManager {
         _state.update { it.copy(inputText = text) }
     }
 
-    fun updateSpeed(speed: Float) {
-        val clamped = speed.coerceIn(0.6f, 1.8f)
-        _state.update { it.copy(speed = clamped) }
+    fun selectSpeedPreset(preset: TtsSpeedPreset) {
+        _state.update { it.copy(speedPreset = preset) }
+    }
+
+    fun selectSpeakingStyle(style: TtsSpeakingStyle) {
+        _state.update { it.copy(speakingStyle = style) }
+    }
+
+    fun selectQualityMode(mode: TtsQualityMode) {
+        _state.update { it.copy(qualityMode = mode) }
     }
 
     fun dismissStatusBanner() {
@@ -204,7 +211,9 @@ object TtsSessionManager {
         }
 
         val (variant, modelFile) = activePair
-        val speed = current.speed
+        val speedPreset = current.speedPreset
+        val speakingStyle = current.speakingStyle
+        val qualityMode = current.qualityMode
         player?.stop()
         cancelFlag.set(false)
 
@@ -223,7 +232,9 @@ object TtsSessionManager {
                     eng.synthesize(
                         modelFile = modelFile,
                         text = text,
-                        speed = speed,
+                        speedPreset = speedPreset,
+                        speakingStyle = speakingStyle,
+                        qualityMode = qualityMode,
                         isCancelled = { cancelFlag.get() },
                         onProgress = { pct, msg ->
                             _state.update { st ->
@@ -238,14 +249,16 @@ object TtsSessionManager {
                     pcmFloat = result.pcmFloat,
                     durationMs = result.durationMs,
                     modelVariantUsed = variant,
-                    speed = speed
+                    speedPreset = speedPreset,
+                    speakingStyle = speakingStyle,
+                    qualityMode = qualityMode
                 )
                 player?.load(result.pcmFloat, result.sampleRate)
                 _state.update {
                     it.copy(
                         generatedAudio = generated,
                         jobState = TtsJobState.Idle,
-                        statusBanner = "Generated ${formatDuration(result.durationMs)} with ${variant.shortName} • Sarah",
+                        statusBanner = "Ready ${formatDuration(result.durationMs)} • ${speakingStyle.label} • ${speedPreset.label} • ${qualityMode.title}",
                         isPlaying = false,
                         playbackPositionMs = 0L
                     )
@@ -288,7 +301,7 @@ object TtsSessionManager {
         val appCtx = context.applicationContext
         _state.update {
             it.copy(
-                jobState = TtsJobState.SavingMp3(5, "Encoding MP3…"),
+                jobState = TtsJobState.SavingMp3(5, "Encoding MP3 (${audio.qualityMode.mp3BitrateKbps} kbps)…"),
                 statusBanner = null
             )
         }
@@ -299,6 +312,7 @@ object TtsSessionManager {
                     val mp3Bytes = Mp3Encoder.encodeFloatPcmToMp3Bytes(
                         pcmFloat = audio.pcmFloat,
                         sampleRate = audio.sampleRate,
+                        bitrateKbps = audio.qualityMode.mp3BitrateKbps,
                         onProgress = { pct ->
                             _state.update { st ->
                                 st.copy(jobState = TtsJobState.SavingMp3(pct, "Encoding MP3 ($pct%)…"))

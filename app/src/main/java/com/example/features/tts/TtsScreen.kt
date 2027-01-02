@@ -26,6 +26,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -355,7 +357,7 @@ fun TtsScreen(
                     }
                 }
 
-                // Built-in Voice + Imported Models Card
+                // Built-in Voice + Imported Models + Linked Speed Lock Card
                 item(key = "tts_voice_and_models_card") {
                     TtsVoiceAndModelsCard(
                         state = state,
@@ -373,18 +375,22 @@ fun TtsScreen(
                         },
                         onRemoveSlot = { variant ->
                             TtsSessionManager.removeModelVariant(context, variant)
+                        },
+                        onSelectSpeedPreset = { preset ->
+                            TtsSessionManager.selectSpeedPreset(preset)
                         }
                     )
                 }
 
-                // Text Input + Speed + Generate Card
+                // Text Input + Speaking Style + Quality + Generate Card
                 item(key = "tts_script_card") {
                     TtsScriptInputCard(
                         state = state,
                         onTextChange = { TtsSessionManager.updateInputText(it) },
                         onUseSample = { TtsSessionManager.updateInputText(SAMPLE_TTS_TEXT) },
                         onClear = { TtsSessionManager.updateInputText("") },
-                        onSpeedChange = { TtsSessionManager.updateSpeed(it) },
+                        onSelectStyle = { TtsSessionManager.selectSpeakingStyle(it) },
+                        onSelectQuality = { TtsSessionManager.selectQualityMode(it) },
                         onGenerate = { TtsSessionManager.generateSpeech(context) }
                     )
                 }
@@ -434,7 +440,8 @@ private fun TtsVoiceAndModelsCard(
     state: TtsUiState,
     onSmartImport: () -> Unit,
     onTapSlot: (KokoroModelVariant) -> Unit,
-    onRemoveSlot: (KokoroModelVariant) -> Unit
+    onRemoveSlot: (KokoroModelVariant) -> Unit,
+    onSelectSpeedPreset: (TtsSpeedPreset) -> Unit
 ) {
     val palette = LocalS5Palette.current
     val activeVariant = state.activeVariant
@@ -658,6 +665,102 @@ private fun TtsVoiceAndModelsCard(
                 fontSize = 13.sp
             )
         }
+
+        // Model-Linked Speed Constraint (0.5x / 1x / 2.5x / 5x)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(palette.cardRecessed)
+                .border(1.dp, palette.borderSubtle, RoundedCornerShape(12.dp))
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = AppIcons.Common.lock,
+                    contentDescription = null,
+                    tint = palette.accentBlue,
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = stringResource(R.string.tts_speed_label),
+                    color = palette.textPrimary,
+                    fontFamily = InterFont,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(palette.accentBlueSurface)
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = AppIcons.Common.link,
+                        contentDescription = null,
+                        tint = palette.accentBlue,
+                        modifier = Modifier.size(12.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "${activeVariant?.shortName ?: "Sarah"} • ${state.speedPreset.lockBadge}",
+                        color = palette.accentBlue,
+                        fontFamily = JetBrainsMonoFont,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 10.sp
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                TtsSpeedPreset.entries.forEach { preset ->
+                    val selected = preset == state.speedPreset
+                    Surface(
+                        onClick = { onSelectSpeedPreset(preset) },
+                        enabled = !state.isBusy,
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (selected) palette.accentBlue else palette.cardSurface,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .border(
+                                width = 1.dp,
+                                color = if (selected) palette.accentBlue else palette.borderSubtle,
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .testTag("tts_speed_${preset.label}")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = preset.label,
+                                color = if (selected) palette.textPrimary else palette.textSecondary,
+                                fontFamily = JetBrainsMonoFont,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                fontSize = 13.sp
+                            )
+                        }
+                    }
+                }
+            }
+
+            Text(
+                text = stringResource(R.string.tts_speed_lock_hint),
+                color = palette.textMuted,
+                fontFamily = InterFont,
+                fontSize = 10.sp,
+                lineHeight = 14.sp
+            )
+        }
     }
 }
 
@@ -667,7 +770,8 @@ private fun TtsScriptInputCard(
     onTextChange: (String) -> Unit,
     onUseSample: () -> Unit,
     onClear: () -> Unit,
-    onSpeedChange: (Float) -> Unit,
+    onSelectStyle: (TtsSpeakingStyle) -> Unit,
+    onSelectQuality: (TtsQualityMode) -> Unit,
     onGenerate: () -> Unit
 ) {
     val palette = LocalS5Palette.current
@@ -768,47 +872,136 @@ private fun TtsScriptInputCard(
                 .testTag("tts_text_input")
         )
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = stringResource(R.string.tts_speed_label),
-                color = palette.textSecondary,
-                fontFamily = InterFont,
-                fontSize = 12.sp
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = String.format(Locale.US, "%.2f×", state.speed),
-                color = palette.accentBlue,
-                fontFamily = JetBrainsMonoFont,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 12.sp,
-                modifier = Modifier.weight(1f)
-            )
-            Text(
-                text = "${state.inputText.length} chars",
-                color = palette.textMuted,
-                fontFamily = JetBrainsMonoFont,
-                fontSize = 11.sp
-            )
+        // Speaking Style Selector (Normal default + Story / Poetry / News / Calm)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.tts_style_label),
+                    color = palette.textSecondary,
+                    fontFamily = InterFont,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 12.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "${state.speakingStyle.hint} • ${state.inputText.length} chars",
+                    color = palette.textMuted,
+                    fontFamily = InterFont,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                items(TtsSpeakingStyle.entries, key = { it.id }) { style ->
+                    val selected = style == state.speakingStyle
+                    Surface(
+                        onClick = { onSelectStyle(style) },
+                        enabled = !state.isBusy,
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (selected) palette.accentBlueSurface else palette.cardRecessed,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .border(
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = if (selected) palette.accentBlue else palette.borderSubtle,
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .testTag("tts_style_${style.id}")
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 14.dp)
+                        ) {
+                            Text(
+                                text = style.label,
+                                color = if (selected) palette.accentBlue else palette.textSecondary,
+                                fontFamily = InterFont,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
+            }
         }
 
-        Slider(
-            value = state.speed,
-            onValueChange = onSpeedChange,
-            valueRange = 0.6f..1.8f,
-            steps = 11,
-            colors = SliderDefaults.colors(
-                thumbColor = palette.accentBlue,
-                activeTrackColor = palette.accentBlue,
-                inactiveTrackColor = palette.cardRecessed
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("tts_speed_slider")
-        )
+        // Audio Processing Quality Modes (1x / 3x / 5x)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.tts_quality_label),
+                    color = palette.textSecondary,
+                    fontFamily = InterFont,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 12.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = state.qualityMode.hint,
+                    color = palette.textMuted,
+                    fontFamily = JetBrainsMonoFont,
+                    fontSize = 10.sp
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                TtsQualityMode.entries.forEach { mode ->
+                    val selected = mode == state.qualityMode
+                    Surface(
+                        onClick = { onSelectQuality(mode) },
+                        enabled = !state.isBusy,
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (selected) palette.accentBlueSurface else palette.cardRecessed,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .border(
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = if (selected) palette.accentBlue else palette.borderSubtle,
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .testTag("tts_quality_${mode.id}")
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = mode.title,
+                                color = if (selected) palette.accentBlue else palette.textPrimary,
+                                fontFamily = InterFont,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${mode.mp3BitrateKbps}k MP3",
+                                color = palette.textMuted,
+                                fontFamily = JetBrainsMonoFont,
+                                fontSize = 10.sp,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+        }
 
         Button(
             onClick = onGenerate,
@@ -886,10 +1079,12 @@ private fun TtsAudioPlayerCard(
                 modifier = Modifier.weight(1f)
             )
             Text(
-                text = "${audio.modelVariantUsed.shortName} • Sarah • ${String.format(Locale.US, "%.1f×", audio.speed)}",
+                text = "${audio.modelVariantUsed.shortName} • ${audio.speakingStyle.label} • ${audio.speedPreset.label} • ${audio.qualityMode.shortLabel}",
                 color = palette.textMuted,
                 fontFamily = JetBrainsMonoFont,
-                fontSize = 10.sp
+                fontSize = 10.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
 

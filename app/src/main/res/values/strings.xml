@@ -337,7 +337,10 @@
     <string name="tts_input_placeholder">Type or paste English text to convert into natural speech…</string>
     <string name="tts_sample_chip">Sample</string>
     <string name="tts_clear_chip">Clear</string>
-    <string name="tts_speed_label">Speech Speed</string>
+    <string name="tts_speed_label">Speed Lock</string>
+    <string name="tts_speed_lock_hint">Locked to voice model so long or short text keeps steady pacing</string>
+    <string name="tts_style_label">Speaking Style</string>
+    <string name="tts_quality_label">Audio Quality</string>
     <string name="tts_generate_button">Generate Speech</string>
     <string name="tts_cancel">Cancel</string>
     <string name="tts_player_title">Generated Audio</string>

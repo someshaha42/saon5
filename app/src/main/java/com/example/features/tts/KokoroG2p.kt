@@ -24,21 +24,39 @@ class KokoroG2p private constructor(
     private val lowerDict: Map<String, String>
 ) {
 
+    enum class PauseType {
+        NONE,
+        COMMA,
+        CLAUSE,
+        SENTENCE,
+        LINE,
+        STANZA
+    }
+
     data class PhonemeChunk(
         val text: String,
         val phonemes: String,
         val tokenIds: LongArray,
-        val pauseAfterMs: Int
+        val pauseType: PauseType
     )
 
-    fun chunkAndTokenize(rawText: String, maxTokensPerChunk: Int = 380): List<PhonemeChunk> {
+    private data class RawSegment(
+        val text: String,
+        val pauseType: PauseType
+    )
+
+    /**
+     * Tokenizes input into uniformly bounded chunks (`maxTokensPerChunk = 110`) so Kokoro's
+     * duration predictor delivers steady pacing on both short lines and multi-paragraph scripts.
+     */
+    fun chunkAndTokenize(rawText: String, maxTokensPerChunk: Int = 110): List<PhonemeChunk> {
         val normalized = normalizeText(rawText)
         if (normalized.isBlank()) return emptyList()
 
         val rawPieces = splitIntoNaturalSegments(normalized)
         val chunks = mutableListOf<PhonemeChunk>()
 
-        for ((piece, pauseAfterMs) in rawPieces) {
+        for ((piece, pauseType) in rawPieces) {
             val ipa = textToIpa(piece)
             val ids = encodeIpaToIds(ipa)
             if (ids.isEmpty()) continue
@@ -49,11 +67,11 @@ class KokoroG2p private constructor(
                         text = piece,
                         phonemes = ipa,
                         tokenIds = ids,
-                        pauseAfterMs = pauseAfterMs
+                        pauseType = pauseType
                     )
                 )
             } else {
-                // Sub-split very long sentences by word so we never exceed Kokoro's 510-token limit
+                // Sub-split long sentences evenly at commas/words so chunk length stays uniform
                 val words = piece.split(Regex("\\s+")).filter { it.isNotBlank() }
                 val buf = StringBuilder()
                 val bufIds = ArrayList<Long>(maxTokensPerChunk)
@@ -66,13 +84,17 @@ class KokoroG2p private constructor(
                     if (wordIds.isEmpty()) continue
 
                     val needed = if (bufIds.isEmpty()) wordIds.size else wordIds.size + 1
-                    if (bufIds.isNotEmpty() && bufIds.size + needed > maxTokensPerChunk) {
+                    val endsWithComma = buf.isNotEmpty() && (buf.endsWith(",") || buf.endsWith(";"))
+                    val hitSoftCommaBreak = endsWithComma && bufIds.size >= (maxTokensPerChunk * 0.58f).toInt()
+                    val hitHardCap = bufIds.isNotEmpty() && bufIds.size + needed > maxTokensPerChunk
+
+                    if (hitSoftCommaBreak || hitHardCap) {
                         chunks.add(
                             PhonemeChunk(
                                 text = buf.toString().trim(),
                                 phonemes = bufIpa.toString().trim(),
                                 tokenIds = bufIds.toLongArray(),
-                                pauseAfterMs = 80
+                                pauseType = if (endsWithComma) PauseType.COMMA else PauseType.NONE
                             )
                         )
                         buf.clear()
@@ -97,7 +119,7 @@ class KokoroG2p private constructor(
                             text = buf.toString().trim(),
                             phonemes = bufIpa.toString().trim(),
                             tokenIds = bufIds.toLongArray(),
-                            pauseAfterMs = pauseAfterMs
+                            pauseType = pauseType
                         )
                     )
                 }
@@ -126,35 +148,60 @@ class KokoroG2p private constructor(
         return out.toLongArray()
     }
 
-    private fun splitIntoNaturalSegments(text: String): List<Pair<String, Int>> {
-        val result = mutableListOf<Pair<String, Int>>()
-        val lines = text.split(Regex("[\\r\\n]+")).map { it.trim() }.filter { it.isNotBlank() }
+    private fun splitIntoNaturalSegments(text: String): List<RawSegment> {
+        val result = mutableListOf<RawSegment>()
+        val rawLines = text.split(Regex("\\r?\\n"))
 
-        for ((lineIdx, line) in lines.withIndex()) {
-            val matcher = SENTENCE_REGEX.findAll(line)
-            var matchedAny = false
-            for (m in matcher) {
-                val seg = m.value.trim()
-                if (seg.isEmpty()) continue
-                matchedAny = true
-                val last = seg.last()
-                val pause = when (last) {
-                    '?', '!' -> 240
-                    '.', '…' -> 210
-                    ';', ':' -> 140
-                    else -> if (lineIdx < lines.lastIndex) 260 else 0
+        // Track lines plus whether a blank line (stanza break) follows
+        val nonEmptyLines = mutableListOf<Pair<String, Boolean>>()
+        var i = 0
+        while (i < rawLines.size) {
+            val trimmed = rawLines[i].trim()
+            if (trimmed.isNotEmpty()) {
+                var hasBlankAfter = false
+                var j = i + 1
+                while (j < rawLines.size && rawLines[j].isBlank()) {
+                    hasBlankAfter = true
+                    j++
                 }
-                result.add(seg to pause)
+                nonEmptyLines.add(trimmed to hasBlankAfter)
             }
-            if (!matchedAny) {
-                result.add(line to if (lineIdx < lines.lastIndex) 260 else 0)
+            i++
+        }
+
+        for ((lineIdx, pair) in nonEmptyLines.withIndex()) {
+            val (line, hasBlankAfter) = pair
+            val matcher = SENTENCE_REGEX.findAll(line).toList()
+            if (matcher.isEmpty()) {
+                val p = when {
+                    lineIdx == nonEmptyLines.lastIndex -> PauseType.NONE
+                    hasBlankAfter -> PauseType.STANZA
+                    else -> PauseType.LINE
+                }
+                result.add(RawSegment(line, p))
+                continue
+            }
+
+            matcher.forEachIndexed { segIdx, m ->
+                val seg = m.value.trim()
+                if (seg.isEmpty()) return@forEachIndexed
+                val isLastSegOfLine = segIdx == matcher.lastIndex
+                val last = seg.last()
+                val pauseType = when {
+                    isLastSegOfLine && lineIdx == nonEmptyLines.lastIndex -> PauseType.NONE
+                    isLastSegOfLine && hasBlankAfter -> PauseType.STANZA
+                    last == '?' || last == '!' || last == '.' || last == '…' -> PauseType.SENTENCE
+                    last == ';' || last == ':' -> PauseType.CLAUSE
+                    isLastSegOfLine -> PauseType.LINE
+                    else -> PauseType.COMMA
+                }
+                result.add(RawSegment(seg, pauseType))
             }
         }
 
-        // Last chunk needs no trailing pause
         if (result.isNotEmpty()) {
             val last = result.last()
-            result[result.lastIndex] = last.first to 0
+            result[result.lastIndex] = last.copy(pauseType = PauseType.NONE)
         }
         return result
     }
