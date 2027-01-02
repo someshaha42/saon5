@@ -68,7 +68,7 @@ fun PrimaryBottomTabBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(62.dp)
-                .padding(horizontal = 4.dp),
+                .padding(horizontal = 2.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -162,7 +162,7 @@ private fun PrimaryTabItem(
             modifier = Modifier
                 .clip(RoundedCornerShape(14.dp))
                 .background(pillBg)
-                .padding(horizontal = 4.dp, vertical = 5.dp),
+                .padding(horizontal = 2.dp, vertical = 5.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
@@ -178,7 +178,7 @@ private fun PrimaryTabItem(
                 color = fg,
                 fontFamily = InterFont,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                fontSize = 8.5.sp,
+                fontSize = 8.sp,
                 maxLines = 1,
                 softWrap = false
             )

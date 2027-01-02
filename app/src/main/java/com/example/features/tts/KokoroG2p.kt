@@ -408,7 +408,8 @@ class KokoroG2p private constructor(
 
     companion object {
         private const val ASSET_TOKENIZER = "kokoro_tts/tokenizer.json"
-        private const val ASSET_GOLD_DICT = "kokoro_tts/us_gold.tsv.gz"
+        private const val ASSET_GOLD_DICT = "kokoro_tts/us_gold.dict.bin"
+        private const val ASSET_GOLD_DICT_FALLBACK = "kokoro_tts/us_gold.tsv"
 
         private val PUNCT_SET = setOf('.', ',', '!', '?', ';', ':', '—', '…', '"', '“', '”')
         private val SENTENCE_REGEX = Regex("[^.!?;:]+[.!?;:]*")
@@ -578,9 +579,18 @@ class KokoroG2p private constructor(
         private fun loadDictionary(context: Context): Pair<Map<String, String>, Map<String, String>> {
             val exact = HashMap<String, String>(95_000)
             val lower = HashMap<String, String>(95_000)
-            context.assets.open(ASSET_GOLD_DICT).use { raw ->
-                GZIPInputStream(raw, 32 * 1024).use { gz ->
-                    BufferedReader(InputStreamReader(gz, Charsets.UTF_8), 64 * 1024).use { br ->
+            val rawStream = runCatching { context.assets.open(ASSET_GOLD_DICT) }.getOrNull()
+                ?: context.assets.open(ASSET_GOLD_DICT_FALLBACK)
+            rawStream.use { raw ->
+                val bis = java.io.BufferedInputStream(raw, 32 * 1024)
+                bis.mark(4)
+                val b0 = bis.read()
+                val b1 = bis.read()
+                bis.reset()
+                val isGzip = (b0 == 0x1F && b1 == 0x8B)
+                val decodedStream = if (isGzip) GZIPInputStream(bis, 32 * 1024) else bis
+                decodedStream.use { stream ->
+                    BufferedReader(InputStreamReader(stream, Charsets.UTF_8), 64 * 1024).use { br ->
                         while (true) {
                             val line = br.readLine() ?: break
                             val tab = line.indexOf('\t')

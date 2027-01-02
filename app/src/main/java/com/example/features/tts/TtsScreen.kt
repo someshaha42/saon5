@@ -550,12 +550,14 @@ private fun TtsVoiceAndModelsCard(
                             shape = RoundedCornerShape(12.dp)
                         )
                         .clickable(enabled = !state.isBusy) { onTapSlot(variant) }
-                        .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 10.dp)
+                        .padding(start = 10.dp, end = 4.dp, top = 10.dp, bottom = 4.dp)
                         .testTag("tts_model_slot_${variant.id}"),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(end = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
@@ -575,9 +577,41 @@ private fun TtsVoiceAndModelsCard(
                             fontFamily = InterFont,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 12.sp,
-                            modifier = Modifier.weight(1f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Text(
+                        text = slot?.let { TtsModelManager.formatSizeMb(it.sizeBytes) } ?: variant.fileNameHint,
+                        color = palette.textSecondary,
+                        fontFamily = JetBrainsMonoFont,
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(end = 6.dp)
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = when {
+                                isActive -> stringResource(R.string.tts_model_active)
+                                isReady -> stringResource(R.string.tts_model_ready)
+                                else -> stringResource(R.string.tts_model_empty)
+                            },
+                            color = when {
+                                isActive -> palette.accentBlue
+                                isReady -> palette.successGreen
+                                else -> palette.textMuted
+                            },
+                            fontFamily = InterFont,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                            modifier = Modifier.weight(1f)
                         )
                         if (isReady) {
                             IconButton(
@@ -593,35 +627,9 @@ private fun TtsVoiceAndModelsCard(
                                 )
                             }
                         } else {
-                            Spacer(Modifier.height(32.dp))
+                            Spacer(Modifier.height(48.dp))
                         }
                     }
-
-                    Text(
-                        text = slot?.let { TtsModelManager.formatSizeMb(it.sizeBytes) } ?: variant.fileNameHint,
-                        color = palette.textSecondary,
-                        fontFamily = JetBrainsMonoFont,
-                        fontSize = 10.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(end = 6.dp)
-                    )
-                    Text(
-                        text = when {
-                            isActive -> stringResource(R.string.tts_model_active)
-                            isReady -> stringResource(R.string.tts_model_ready)
-                            else -> stringResource(R.string.tts_model_empty)
-                        },
-                        color = when {
-                            isActive -> palette.accentBlue
-                            isReady -> palette.successGreen
-                            else -> palette.textMuted
-                        },
-                        fontFamily = InterFont,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 10.sp,
-                        modifier = Modifier.padding(end = 6.dp)
-                    )
                 }
             }
         }

@@ -85,6 +85,10 @@ class KokoroOnnxEngine(private val context: Context) {
             ?: activeSession.outputNames.firstOrNull { it.equals("waveform", true) }
             ?: activeSession.outputNames.first()
 
+        val inputInfo = activeSession.inputInfo
+        val idsType = (inputInfo[idsInputName]?.info as? ai.onnxruntime.TensorInfo)?.type
+        val speedShapeLen = (inputInfo[speedInputName]?.info as? ai.onnxruntime.TensorInfo)?.shape?.size ?: 1
+
         val pcmChunks = ArrayList<FloatArray>(chunks.size * 2)
         var totalSamples = 0
 
@@ -111,21 +115,34 @@ class KokoroOnnxEngine(private val context: Context) {
 
             val speedVec = floatArrayOf(safeSpeed)
 
-            val idsTensor = OnnxTensor.createTensor(
-                activeEnv,
-                LongBuffer.wrap(padded),
-                longArrayOf(1L, padded.size.toLong())
-            )
+            val idsTensor = if (idsType == ai.onnxruntime.OnnxJavaType.INT32) {
+                val intIds = IntArray(padded.size) { padded[it].toInt() }
+                OnnxTensor.createTensor(
+                    activeEnv,
+                    java.nio.IntBuffer.wrap(intIds),
+                    longArrayOf(1L, intIds.size.toLong())
+                )
+            } else {
+                OnnxTensor.createTensor(
+                    activeEnv,
+                    LongBuffer.wrap(padded),
+                    longArrayOf(1L, padded.size.toLong())
+                )
+            }
             val styleTensor = OnnxTensor.createTensor(
                 activeEnv,
                 FloatBuffer.wrap(styleVec),
                 longArrayOf(1L, STYLE_DIM.toLong())
             )
-            val speedTensor = OnnxTensor.createTensor(
-                activeEnv,
-                FloatBuffer.wrap(speedVec),
-                longArrayOf(1L)
-            )
+            val speedTensor = if (speedShapeLen == 0) {
+                OnnxTensor.createTensor(activeEnv, safeSpeed)
+            } else {
+                OnnxTensor.createTensor(
+                    activeEnv,
+                    FloatBuffer.wrap(speedVec),
+                    longArrayOf(1L)
+                )
+            }
 
             var audioChunk: FloatArray? = null
             try {
